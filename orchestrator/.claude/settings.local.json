@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "Read(//c/Users/alexa/OneDrive/Documentos/heal-ops/**)",
+      "Bash(python orchestrator/tools/log_run.py check-yesterday --agents orquestrador onboarding vendas financeiro compliance)",
+      "Bash(python:*)"
+    ]
+  }
+}
