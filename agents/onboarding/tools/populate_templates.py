@@ -18,6 +18,7 @@ Output:
 import argparse
 import json
 import os
+import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -226,14 +227,33 @@ def cmd_populate(slug: str):
     api_key = os.environ.get("ANTHROPIC_API_KEY")
     if not api_key:
         print(json.dumps({"ok": False, "error": "ANTHROPIC_API_KEY não encontrada no .env"}, ensure_ascii=False))
+        subprocess.run([
+            sys.executable,
+            os.path.join(ROOT_DIR, "orchestrator", "tools", "log_run.py"),
+            "log", "--agent", "onboarding", "--status", "error",
+            "--summary", f"Erro populate_templates ({slug}): ANTHROPIC_API_KEY não encontrada",
+        ], cwd=ROOT_DIR)
         sys.exit(1)
 
     client = anthropic.Anthropic(api_key=api_key)
 
     received_dir, filled_dir, _ = get_dirs(slug)
 
+    # Obter nome legível do cliente para as notificações
+    checklist_path_json = os.path.join(TMP_DIR, f"onboarding_{slug}.json")
+    nome_cliente = slug  # fallback
+    if os.path.exists(checklist_path_json):
+        with open(checklist_path_json, encoding="utf-8") as _f:
+            nome_cliente = json.load(_f).get("nome", slug)
+
     if not os.path.exists(received_dir):
         print(json.dumps({"ok": False, "error": f"Pasta received/ não encontrada: {received_dir}"}, ensure_ascii=False))
+        subprocess.run([
+            sys.executable,
+            os.path.join(ROOT_DIR, "orchestrator", "tools", "log_run.py"),
+            "log", "--agent", "onboarding", "--status", "error",
+            "--summary", f"Erro populate_templates ({slug}): pasta received/ não encontrada",
+        ], cwd=ROOT_DIR)
         sys.exit(1)
 
     os.makedirs(filled_dir, exist_ok=True)
@@ -293,6 +313,26 @@ def cmd_populate(slug: str):
         "proximo_passo": f"Revisar os templates em {filled_dir} e aprovar antes de rodar setup_hepia_client.py",
     }
     print("\n" + json.dumps(output, ensure_ascii=False, indent=2))
+
+    # Notificar Discord #produto
+    subprocess.run([
+        sys.executable,
+        os.path.join(ROOT_DIR, "tools", "discord_webhook.py"),
+        "--channel", "produto",
+        "--message", (
+            f"✍️ **Templates preenchidos: {nome_cliente}**\n"
+            f"Templates prontos para revisão em .tmp/onboarding_{slug}/filled/\n"
+            "Revisar os 7 arquivos e, se aprovados, acionar o Cenário C para setup no Supabase."
+        ),
+    ], cwd=ROOT_DIR)
+
+    # Registrar execução
+    subprocess.run([
+        sys.executable,
+        os.path.join(ROOT_DIR, "orchestrator", "tools", "log_run.py"),
+        "log", "--agent", "onboarding", "--status", "success",
+        "--summary", f"Templates preenchidos: {nome_cliente} ({slug})",
+    ], cwd=ROOT_DIR)
 
 
 if __name__ == "__main__":

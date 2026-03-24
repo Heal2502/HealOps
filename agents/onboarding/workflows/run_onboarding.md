@@ -133,6 +133,8 @@ python orchestrator/tools/log_run.py log --agent onboarding --status success \
 python agents/onboarding/tools/validate_materials.py --slug [slug]
 ```
 
+Os arquivos em `received/` devem seguir a convenção: prefixo exato + extensão aceita (ex: `eficacia.jpeg`). O script valida pelo prefixo, independente da extensão.
+
 Anote do output:
 - `ok`: true/false
 - `missing`: lista do que ainda falta

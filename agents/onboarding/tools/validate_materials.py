@@ -139,14 +139,14 @@ def cmd_validate(slug: str) -> dict:
         if found:
             present.append(f"TP{index} — {found}")
         else:
-            missing.append(f"TP{index} — {description} (arquivo iniciando com '{prefix}.*')")
+            missing.append(f"TP{index} — {description} (arquivo iniciando com '{prefix}', ex: {prefix}.jpeg / .png / .pdf)")
 
     # 2. Verificar bula do produto
     bula_found = find_file_starting_with(files, REQUIRED_PRODUCT_DOC)
     if bula_found:
         present.append(f"Bula — {bula_found}")
     else:
-        missing.append("Bula do produto (arquivo iniciando com 'bula.*' em formato PDF ou DOCX)")
+        missing.append("Bula do produto (arquivo iniciando com 'bula', ex: bula_completa.pdf)")
 
     # 3. Verificar CSV de médicos
     medicos_found = find_file_starting_with(files, REQUIRED_DOCTOR_BASE)
@@ -170,7 +170,7 @@ def cmd_validate(slug: str) -> dict:
         if found:
             present.append(f"Template — {found}")
         else:
-            warnings.append(f"Template não encontrado em received/: {description} ('{prefix}.*') — o agente tentará preencher automaticamente se o material de produto estiver presente")
+            warnings.append(f"Template não encontrado em received/: {description} ('{prefix}.md') — o agente tentará preencher automaticamente se o material de produto estiver presente")
 
     # 5. Materiais extras detectados
     known_prefixes = {p for p, _, _ in REQUIRED_CADENCE_MATERIALS} | {REQUIRED_PRODUCT_DOC, REQUIRED_DOCTOR_BASE}

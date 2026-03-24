@@ -64,13 +64,13 @@ def list_runs(agent_filter: str = None, limit: int = 20) -> list:
 
 
 def check_yesterday(agents: list) -> dict:
-    """Verifica quais agentes rodaram ontem com sucesso."""
-    yesterday = (datetime.now() - timedelta(days=1)).date().isoformat()
+    """Verifica quais agentes rodaram nas últimas 24h com sucesso."""
+    cutoff = (datetime.now() - timedelta(hours=24)).isoformat()
     all_runs = list_runs(limit=200)
 
     result = {}
     for agent in agents:
-        agent_runs = [r for r in all_runs if r.get("agent") == agent and r.get("timestamp", "").startswith(yesterday)]
+        agent_runs = [r for r in all_runs if r.get("agent") == agent and r.get("timestamp", "") >= cutoff]
         if not agent_runs:
             result[agent] = {"rodou": False, "status": None}
         else:

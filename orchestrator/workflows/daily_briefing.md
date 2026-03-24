@@ -18,7 +18,7 @@ Raiz do projeto: `C:\Users\alexa\OneDrive\Documentos\heal-ops`
 
 ## Passo a Passo
 
-### Passo 1 — Verificar quais agentes rodaram ontem
+### Passo 1 — Verificar quais agentes rodaram nas últimas 24h
 
 ```bash
 cd "C:\Users\alexa\OneDrive\Documentos\heal-ops" && python orchestrator/tools/log_run.py check-yesterday --agents orquestrador onboarding vendas financeiro compliance
@@ -26,13 +26,17 @@ cd "C:\Users\alexa\OneDrive\Documentos\heal-ops" && python orchestrator/tools/lo
 
 Anote quais agentes **não rodaram** ou rodaram com **error/warning**. Isso vai para a seção `INFRA` do briefing.
 
-### Passo 2 — Ler métricas
+> **Nota:** `check-yesterday` cobre as últimas 24h, não apenas o dia calendário anterior. Isso garante que agentes event-driven (como onboarding) sejam capturados mesmo que rodem durante o dia.
+
+### Passo 2 — Ler métricas e onboardings ativos
 
 ```bash
 cd "C:\Users\alexa\OneDrive\Documentos\heal-ops" && python orchestrator/tools/read_state.py
 ```
 
 Para cada seção (`vendas`, `financeiro`, `produto`, `compliance`, `infra`), verifique se `"disponivel": true`. Se falso, o campo correspondente no briefing deve dizer **"Dado indisponível"** — nunca inventar números.
+
+A seção `onboarding` é **sempre populada automaticamente** a partir do `onboarding_index.json` — não requer `disponivel: true`.
 
 ### Passo 3 — Compilar o briefing
 
@@ -61,6 +65,11 @@ Receita do mês: R$ XX.XXX / R$ XX.XXX meta (XX%)
 Faturas pendentes: X (R$ X.XXX)
 Inadimplência: R$ X.XXX (X faturas > 15 dias)
 
+━━━ ONBOARDING ━━━
+Clientes em andamento: X
+[Para cada cliente: Nome — Etapa X/5 (XX%)]
+[ou "Nenhum onboarding ativo"]
+
 ━━━ PRODUTO ━━━
 Campanhas ativas: X | Médicos alcançados: X
 Engajamento: XX% | Conversas hoje: X
@@ -71,7 +80,7 @@ Auditorias 24h: X mensagens | OK: X% | Flags: X
 Violações: [nenhuma / detalhes]
 
 ━━━ INFRA ━━━
-Agentes: X/X rodaram com sucesso ontem
+Agentes: X/X rodaram com sucesso nas últimas 24h
 [Listar agentes que falharam, se houver]
 
 ━━━ AÇÕES NECESSÁRIAS ━━━
@@ -83,7 +92,7 @@ Agentes: X/X rodaram com sucesso ontem
 
 Se alguma condição abaixo for verdadeira, poste um alerta **separado** no Discord `#founders` **antes** do briefing:
 
-- 2 ou mais agentes falharam ontem
+- 2 ou mais agentes falharam nas últimas 24h
 - Há violação grave de compliance (`compliance.violacoes` não vazio com severidade alta)
 - Inadimplência > 30% da receita do mês
 
@@ -129,3 +138,5 @@ cd "C:\Users\alexa\OneDrive\Documentos\heal-ops" && python orchestrator/tools/lo
 
 - Quando o Supabase estiver configurado, o `read_state.py` será substituído por queries SQL diretas. O fluxo deste workflow não muda.
 - O arquivo `.tmp/heal_state.json` deve ser atualizado manualmente (ou por outros agentes) com os dados reais do dia.
+- A seção `onboarding` é lida automaticamente de `.tmp/onboarding_index.json` — nunca precisa de atualização manual.
+- O agente de onboarding **deve** chamar `log_run.py log` ao final de cada execução (Cenários A, B e C) para aparecer no `check-yesterday`.

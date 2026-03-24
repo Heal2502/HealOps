@@ -86,16 +86,18 @@ Localizados em `agents/onboarding/templates/`:
 
 ## Materiais Obrigatórios do Cliente
 
-| Índice cadência | Arquivo (prefixo) | Tipo aceito | Descrição |
-|-----------------|-------------------|-------------|-----------|
-| 1 | `eficacia.*` | jpeg/pdf | Dados de eficácia vs concorrentes |
-| 2 | `seguranca.*` | jpeg/pdf | Segurança e tolerabilidade |
-| 3 | `modo_de_uso.*` | mp3/jpeg/pdf | Instruções de administração |
-| 4 | `mecanismo_acao.*` | jpeg/jfif/pdf | Mecanismo de ação |
-| 5 | `preco.*` | jpeg/pdf | Comparativo de preço |
-| 6 | `material_avancado.*` | mp4/jpeg/pdf | KOL/estudo/vídeo médico |
-| — | `bula_completa.pdf` | pdf | Bula ANVISA completa |
-| — | `medicos.csv` | csv | Base de médicos (formato Template 06) |
+Nomeie cada arquivo com o prefixo exato abaixo + a extensão correspondente. Ex: `eficacia.jpeg` ou `eficacia.pdf`.
+
+| Índice cadência | Prefixo do arquivo | Extensões aceitas | Descrição |
+|-----------------|-------------------|-------------------|-----------|
+| 1 | `eficacia` | .jpeg / .png / .pdf | Dados de eficácia vs concorrentes |
+| 2 | `seguranca` | .jpeg / .png / .pdf | Segurança e tolerabilidade |
+| 3 | `modo_de_uso` | .mp3 / .jpeg / .png / .pdf | Instruções de administração |
+| 4 | `mecanismo_acao` | .jpeg / .png / .jfif / .pdf | Mecanismo de ação |
+| 5 | `preco` | .jpeg / .png / .pdf | Comparativo de preço |
+| 6 | `material_avancado` | .mp4 / .jpeg / .png / .pdf | KOL/estudo/vídeo médico |
+| — | `bula_completa` | .pdf | Bula ANVISA completa |
+| — | `medicos` | .csv | Base de médicos (formato Template 06) |
 
 ## Guardrails Específicos
 
