@@ -1,12 +1,14 @@
 """
-Registra execução de um agente em .tmp/agent_runs.jsonl.
-Equivalente local da tabela agent_runs do Supabase.
+Registra execução de um agente.
+Escrita primária: Supabase (tabela agent_runs).
+Fallback: .tmp/agent_runs.jsonl (se Supabase indisponível).
 
 Uso:
-    python orchestrator/tools/log_run.py --agent orquestrador --status success --summary "Briefing postado"
-    python orchestrator/tools/log_run.py --agent onboarding --status error --summary "Falha ao ler checklist"
-    python orchestrator/tools/log_run.py --list              # Lista últimas 20 execuções
-    python orchestrator/tools/log_run.py --list --agent onboarding  # Filtra por agente
+    python orchestrator/tools/log_run.py log --agent orquestrador --status success --summary "Briefing postado"
+    python orchestrator/tools/log_run.py log --agent onboarding --status error --summary "Falha ao ler checklist"
+    python orchestrator/tools/log_run.py list              # Lista últimas 20 execuções
+    python orchestrator/tools/log_run.py list --agent onboarding  # Filtra por agente
+    python orchestrator/tools/log_run.py check-yesterday   # Verifica agentes nas últimas 24h
 """
 
 import argparse
@@ -21,26 +23,92 @@ sys.stderr.reconfigure(encoding='utf-8')
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 LOG_FILE = os.path.join(ROOT_DIR, ".tmp", "agent_runs.jsonl")
 
+# --- Supabase client (lazy init) ---
+
+_supabase = None
+
+
+def _get_supabase():
+    global _supabase
+    if _supabase is not None:
+        return _supabase
+    try:
+        from dotenv import load_dotenv
+        load_dotenv(os.path.join(ROOT_DIR, ".env"))
+        url = os.getenv("SUPABASE_URL")
+        key = os.getenv("SUPABASE_SERVICE_ROLE_KEY")
+        if not url or not key or "PREENCHER" in key:
+            return None
+        from supabase import create_client
+        _supabase = create_client(url, key)
+        return _supabase
+    except Exception:
+        return None
+
+
+def _log_local(entry: dict):
+    os.makedirs(os.path.dirname(LOG_FILE), exist_ok=True)
+    with open(LOG_FILE, "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
 
 def log_run(agent: str, status: str, summary: str, details: str = None) -> dict:
-    os.makedirs(os.path.dirname(LOG_FILE), exist_ok=True)
-
+    now = datetime.now().isoformat()
     entry = {
-        "timestamp": datetime.now().isoformat(),
+        "timestamp": now,
         "agent": agent,
-        "status": status,  # success | error | warning
+        "status": status,
         "summary": summary,
     }
     if details:
         entry["details"] = details
 
-    with open(LOG_FILE, "a", encoding="utf-8") as f:
-        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    sb = _get_supabase()
+    if sb:
+        try:
+            row = {
+                "agent_name": agent,
+                "action": summary,
+                "status": status,
+                "started_at": now,
+                "completed_at": now,
+            }
+            if details:
+                try:
+                    row["details"] = json.loads(details) if isinstance(details, str) else details
+                except (json.JSONDecodeError, TypeError):
+                    row["details"] = {"raw": details}
+            sb.table("agent_runs").insert(row).execute()
+            entry["_storage"] = "supabase"
+        except Exception as e:
+            entry["_storage"] = f"supabase_error: {e}"
+            _log_local(entry)
+    else:
+        _log_local(entry)
+        entry["_storage"] = "local"
 
     return entry
 
 
 def list_runs(agent_filter: str = None, limit: int = 20) -> list:
+    sb = _get_supabase()
+    if sb:
+        try:
+            q = sb.table("agent_runs").select("*").order("created_at", desc=True).limit(limit)
+            if agent_filter:
+                q = q.eq("agent_name", agent_filter)
+            rows = q.execute().data
+            return [{
+                "timestamp": r.get("started_at") or r.get("created_at"),
+                "agent": r["agent_name"],
+                "status": r["status"],
+                "summary": r["action"],
+                "details": r.get("details"),
+            } for r in reversed(rows)]
+        except Exception:
+            pass
+
+    # Fallback: local file
     if not os.path.exists(LOG_FILE):
         return []
 
@@ -116,7 +184,8 @@ if __name__ == "__main__":
         summary = args.summary
         details = getattr(args, "details", None)
         entry = log_run(agent, status, summary, details)
-        print(f"✅ Registrado: [{entry['timestamp']}] {entry['agent']} → {entry['status']}")
+        storage = entry.get("_storage", "unknown")
+        print(f"Registrado ({storage}): [{entry['timestamp']}] {entry['agent']} -> {entry['status']}")
 
     elif args.cmd == "list" or args.list:
         runs = list_runs(agent_filter=args.agent, limit=args.limit)
@@ -124,8 +193,8 @@ if __name__ == "__main__":
             print("Nenhuma execução registrada ainda.")
         else:
             for run in runs:
-                icon = "✅" if run["status"] == "success" else "⚠️" if run["status"] == "warning" else "❌"
-                print(f"{icon} [{run['timestamp'][:19]}] {run['agent']}: {run['summary']}")
+                icon = "ok" if run["status"] == "success" else "WARN" if run["status"] == "warning" else "ERR"
+                print(f"[{icon}] [{run['timestamp'][:19]}] {run['agent']}: {run['summary']}")
 
     elif args.cmd == "check-yesterday":
         result = check_yesterday(args.agents)

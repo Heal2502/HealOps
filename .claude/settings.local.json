@@ -1,0 +1,18 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python:*)",
+      "mcp__supabase__*"
+    ]
+  },
+  "mcpServers": {
+    "supabase": {
+      "command": "npx",
+      "args": ["-y", "@supabase/mcp-server"],
+      "env": {
+        "SUPABASE_URL": "https://bkurrkovgfxrozfhtpfy.supabase.co",
+        "SUPABASE_SERVICE_ROLE_KEY": "PREENCHER_COM_SERVICE_ROLE_KEY"
+      }
+    }
+  }
+}
