@@ -82,8 +82,8 @@ def _read_produto_supabase(sb):
     try:
         campaigns = sb.table("campaigns").select("id, status").execute().data
         ativas = sum(1 for c in campaigns if c["status"] == "active")
-        cd = sb.table("campaign_doctors").select("id, doctor_id, status").execute().data
-        medicos_unicos = len(set(r["doctor_id"] for r in cd)) if cd else 0
+        doctors = sb.table("doctors").select("id").eq("status", "active").execute().data
+        medicos_unicos = len(doctors)
         return {"disponivel": True, "campanhas_ativas": ativas, "medicos_alcancados": medicos_unicos, "taxa_engajamento": None, "conversas_hoje": None, "medicos_onboarded_mes": None}
     except Exception:
         return EMPTY_STATE["produto"]
@@ -92,11 +92,11 @@ def _read_produto_supabase(sb):
 def _read_compliance_supabase(sb):
     try:
         cutoff = (datetime.now() - timedelta(hours=24)).isoformat()
-        audits = sb.table("compliance_audits").select("id, status").gte("audit_date", cutoff).execute().data
+        audits = sb.table("compliance_logs").select("id, severity").gte("logged_at", cutoff).execute().data
         total = len(audits)
-        ok = sum(1 for a in audits if a["status"] == "ok")
-        violations = [a for a in audits if a["status"] == "violation"]
-        return {"disponivel": True, "auditorias_24h": total, "ok_pct": round(ok / total * 100) if total else 100, "flags": sum(1 for a in audits if a["status"] == "attention"), "violacoes": [{"id": v["id"]} for v in violations[:5]]}
+        ok = sum(1 for a in audits if a["severity"] == "low")
+        violations = [a for a in audits if a["severity"] == "high"]
+        return {"disponivel": True, "auditorias_24h": total, "ok_pct": round(ok / total * 100) if total else 100, "flags": sum(1 for a in audits if a["severity"] == "medium"), "violacoes": [{"id": v["id"]} for v in violations[:5]]}
     except Exception:
         return EMPTY_STATE["compliance"]
 
@@ -104,7 +104,7 @@ def _read_compliance_supabase(sb):
 def _read_infra_supabase(sb):
     try:
         cutoff = (datetime.now() - timedelta(hours=24)).isoformat()
-        runs = sb.table("agent_runs").select("agent_name, status").gte("created_at", cutoff).execute().data
+        runs = sb.table("agent_runs").select("agent_name, status").gte("started_at", cutoff).execute().data
         agents_seen = set()
         falhas = []
         for r in runs:
@@ -118,14 +118,24 @@ def _read_infra_supabase(sb):
 
 def _read_onboarding_supabase(sb):
     try:
-        clients = sb.table("clients").select("id, name, status, onboarding_started_at").eq("status", "onboarding").execute().data
-        tasks = sb.table("onboarding_tasks").select("*").execute().data
+        tasks = sb.table("onboarding_tasks").select("client_id, status").execute().data
+        if not tasks:
+            return {"disponivel": True, "ativos": [], "total": 0}
+        # Agrupar tasks por client_id
+        from collections import defaultdict
+        by_client = defaultdict(list)
+        for t in tasks:
+            by_client[t["client_id"]].append(t)
+        # Buscar nomes dos clientes
+        client_ids = list(by_client.keys())
+        clients_data = sb.table("clients").select("id, name").in_("id", client_ids).execute().data
+        name_map = {c["id"]: c["name"] for c in clients_data}
         ativos = []
-        for c in clients:
-            ct = [t for t in tasks if t["client_id"] == c["id"]]
-            total = len(ct)
-            done = sum(1 for t in ct if t["status"] == "completed")
-            ativos.append({"slug": c["name"].lower().replace(" ", "-"), "nome": c["name"], "iniciado_em": c.get("onboarding_started_at"), "progresso": {"total_tasks": total, "completed": done, "pct": round(done / total * 100) if total else 0}})
+        for cid, ctasks in by_client.items():
+            total = len(ctasks)
+            done = sum(1 for t in ctasks if t["status"] == "completed")
+            nome = name_map.get(cid, cid)
+            ativos.append({"slug": nome.lower().replace(" ", "-"), "nome": nome, "iniciado_em": None, "progresso": {"total_tasks": total, "completed": done, "pct": round(done / total * 100) if total else 0}})
         return {"disponivel": True, "ativos": ativos, "total": len(ativos)}
     except Exception:
         return _read_onboarding_local()

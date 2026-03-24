@@ -32,6 +32,30 @@ load_dotenv(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 TMP_DIR = os.path.join(ROOT_DIR, ".tmp")
 
+sys.stdout.reconfigure(encoding="utf-8")
+sys.stderr.reconfigure(encoding="utf-8")
+
+
+def _get_supabase():
+    url = os.getenv("SUPABASE_URL")
+    key = os.getenv("SUPABASE_SERVICE_ROLE_KEY")
+    if not url or not key or "PREENCHER" in key:
+        return None
+    try:
+        from supabase import create_client
+        return create_client(url, key)
+    except Exception:
+        return None
+
+
+def _load_client_name(slug: str) -> str:
+    checklist_path = os.path.join(TMP_DIR, f"onboarding_{slug}.json")
+    if os.path.exists(checklist_path):
+        with open(checklist_path, encoding="utf-8") as f:
+            import json as _j
+            return _j.load(f).get("nome", slug)
+    return slug
+
 DOCUMENT_TYPES = {
     "bula": "bula",
     "eficacia": "material_promocional",
@@ -177,7 +201,7 @@ def cmd_setup(slug: str, dry_run: bool):
     print(f"    slug: {slug}")
 
     # 2. Knowledge base entries (materiais textuais)
-    print(f"\n[2] KNOWLEDGE_BASE — {len(content_library)} materiais do content_library.csv")
+    print(f"\n[2] KNOWLEDGE_BASE_ITEMS — {len(content_library)} materiais do content_library.csv")
     kb_operations = []
     if os.path.exists(received_dir):
         for fname in os.listdir(received_dir):
@@ -195,41 +219,30 @@ def cmd_setup(slug: str, dry_run: bool):
             if ext in EXTRACTABLE_EXTENSIONS:
                 text = extract_text_from_file(fpath)
                 kb_payload = {
-                    "table": "knowledge_base",
+                    "table": "knowledge_base_items",
                     "action": "insert",
                     "data": {
                         "client_id": f"[UUID do cliente {slug}]",
                         "title": name_no_ext,
-                        "document_type": doc_type,
-                        "content": (text or "")[:500] + "...",
+                        "type": doc_type,
                         "file_path": f"uploads/client_{{uuid}}/{fname}",
-                        "status": "pending",
-                        "metadata": {
-                            "description_for_ai": description,
-                            "cadence_index": cadence_index,
-                            "send_triggers": send_triggers,
-                        }
+                        "embedding_status": "pending",
+                        "has_embedding": False,
                     },
-                    "note": "embedding gerado na inserção via trigger Supabase ou função Edge"
+                    "note": description or ""
                 }
             else:
                 # Arquivo de mídia — inserir apenas metadados
                 kb_payload = {
-                    "table": "knowledge_base",
-                    "action": "insert_metadata_only",
+                    "table": "knowledge_base_items",
+                    "action": "insert",
                     "data": {
                         "client_id": f"[UUID do cliente {slug}]",
                         "title": name_no_ext,
-                        "document_type": doc_type,
-                        "content": description,
+                        "type": doc_type,
                         "file_path": f"uploads/client_{{uuid}}/{fname}",
-                        "status": "pending",
-                        "metadata": {
-                            "description_for_ai": description,
-                            "cadence_index": cadence_index,
-                            "send_triggers": send_triggers,
-                            "media_type": ext.lstrip("."),
-                        }
+                        "embedding_status": "pending",
+                        "has_embedding": False,
                     }
                 }
             kb_operations.append(kb_payload)
@@ -249,7 +262,7 @@ def cmd_setup(slug: str, dry_run: bool):
         "action": "bulk_insert",
         "count": len(doctors),
         "data_sample": doctors[:2] if doctors else [],
-        "note": "Todos inseridos com consent_status conforme CSV"
+        "note": "Inseridos com campaign_id apos criacao da campanha"
     }
     operations.append(doctors_payload)
 
@@ -267,16 +280,6 @@ def cmd_setup(slug: str, dry_run: bool):
     }
     operations.append(campaign_payload)
 
-    # 5. Campaign doctors link
-    print(f"\n[5] CAMPAIGN_DOCTORS — {len(doctors)} vínculos (status: pending)")
-    campaign_doctors_payload = {
-        "table": "campaign_doctors",
-        "action": "bulk_insert",
-        "count": len(doctors),
-        "note": "Todos com current_touchpoint=0, status=pending"
-    }
-    operations.append(campaign_doctors_payload)
-
     summary = {
         "ok": True,
         "slug": slug,
@@ -288,31 +291,77 @@ def cmd_setup(slug: str, dry_run: bool):
     }
 
     if dry_run:
-        print(f"\n{'='*50}")
-        print("[DRY-RUN CONCLUÍDO]")
-        print("Nenhuma alteração foi feita. Revise o output acima e execute sem --dry-run para prosseguir.")
-        print(f"\nOperações planejadas: {len(operations)}")
-        print(f"Médicos a importar: {len(doctors)}")
+        print('FIXED' + '='*50)
+        print("[DRY-RUN CONCLUIDO]")
+        print("Nenhuma alteracao foi feita. Execute sem --dry-run para inserir no Supabase.")
+        print(f"Operacoes planejadas: {len(operations)}")
+        print(f"Medicos a importar: {len(doctors)}")
         print(f"Materiais a carregar: {len(kb_operations)}")
-    else:
-        print(f"\n{'='*50}")
-        print("MODO DE EXECUÇÃO REAL")
-        print("ATENÇÃO: Implementar chamadas via Supabase MCP abaixo.")
-        print("Este script gera os payloads — a inserção real deve ser feita via:")
-        print("  - Supabase MCP (para cada operação acima)")
-        print("  - Ou Supabase Python client (supabase-py)")
-        print("\nPayloads gerados salvo em filled/setup_payload.json")
+        print("
+" + json.dumps(summary, ensure_ascii=False, indent=2))
+        return
 
-        payload_path = os.path.join(filled_dir, "setup_payload.json")
-        with open(payload_path, "w", encoding="utf-8") as f:
-            json.dump(operations, f, ensure_ascii=False, indent=2)
+    # --- EXECUCAO REAL ---
+    sb = _get_supabase()
+    if not sb:
+        print(json.dumps({"ok": False, "error": "SUPABASE_URL ou SUPABASE_SERVICE_ROLE_KEY nao configurados"}, ensure_ascii=False))
+        sys.exit(1)
 
-    print("\n" + json.dumps(summary, ensure_ascii=False, indent=2))
+    nome_cliente = _load_client_name(slug)
+    print('FIXED' + '='*50)
+    print("EXECUTANDO no Supabase...")
 
+    client_res = sb.table("clients").insert({"name": nome_cliente}).execute()
+    client_id = client_res.data[0]["id"]
+    print(f"[1] Cliente criado: {nome_cliente} ({client_id})")
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Configura novo cliente Hepia no Supabase")
-    parser.add_argument("--slug", required=True, help="Slug do cliente (ex: laboratorio-abc)")
-    parser.add_argument("--dry-run", action="store_true", help="Simular sem fazer alterações no Supabase")
-    args = parser.parse_args()
-    cmd_setup(args.slug, args.dry_run)
+    kb_rows = []
+    if os.path.exists(received_dir):
+        for fname in os.listdir(received_dir):
+            name_no_ext = os.path.splitext(fname)[0]
+            doc_type = detect_document_type(fname)
+            lib_entry = next((e for e in content_library if e.get("file_name", "").lower() == name_no_ext.lower()), {})
+            kb_rows.append({
+                "client_id": client_id,
+                "title": name_no_ext,
+                "type": doc_type,
+                "file_url": f"uploads/{client_id}/{fname}",
+                "embedding_status": "pending",
+                "has_embedding": False,
+            })
+    if kb_rows:
+        sb.table("knowledge_base_items").insert(kb_rows).execute()
+        print(f"[2] {len(kb_rows)} materiais inseridos em knowledge_base_items")
+
+    campaign_res = sb.table("campaigns").insert({
+        "client_id": client_id,
+        "name": f"Campanha {nome_cliente}",
+        "description": product_summary[:500] if product_summary else "",
+        "status": "draft",
+    }).execute()
+    campaign_id = campaign_res.data[0]["id"]
+    print(f"[3] Campanha criada: {campaign_id}")
+
+    def _map_doctor(d):
+        consent = d.get("consent_status", "pending")
+        return {
+            "client_id": client_id,
+            "campaign_id": campaign_id,
+            "name": d.get("nome", ""),
+            "crm": d.get("crm", ""),
+            "specialty": d.get("especialidade", ""),
+            "state": d.get("estado_crm", ""),
+            "status": "active" if consent == "opted_in" else "inactive" if consent == "opted_out" else "pending",
+            "opted_out": consent == "opted_out",
+        }
+
+    doctor_rows = [_map_doctor(d) for d in doctors]
+    if doctor_rows:
+        sb.table("doctors").insert(doctor_rows).execute()
+        print(f"[4] {len(doctor_rows)} medicos inseridos")
+
+    summary["status"] = "success"
+    summary["client_id"] = client_id
+    summary["campaign_id"] = campaign_id
+    print("
+" + json.dumps(summary, ensure_ascii=False, indent=2))

@@ -94,7 +94,7 @@ def list_runs(agent_filter: str = None, limit: int = 20) -> list:
     sb = _get_supabase()
     if sb:
         try:
-            q = sb.table("agent_runs").select("*").order("created_at", desc=True).limit(limit)
+            q = sb.table("agent_runs").select("*").order("started_at", desc=True).limit(limit)
             if agent_filter:
                 q = q.eq("agent_name", agent_filter)
             rows = q.execute().data
