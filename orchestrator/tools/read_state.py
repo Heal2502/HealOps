@@ -92,11 +92,11 @@ def _read_produto_supabase(sb):
 def _read_compliance_supabase(sb):
     try:
         cutoff = (datetime.now() - timedelta(hours=24)).isoformat()
-        audits = sb.table("compliance_audits").select("id, status").gte("audit_date", cutoff).execute().data
+        audits = sb.table("compliance_logs").select("id, severity").gte("logged_at", cutoff).execute().data
         total = len(audits)
-        ok = sum(1 for a in audits if a["status"] == "ok")
-        violations = [a for a in audits if a["status"] == "violation"]
-        return {"disponivel": True, "auditorias_24h": total, "ok_pct": round(ok / total * 100) if total else 100, "flags": sum(1 for a in audits if a["status"] == "attention"), "violacoes": [{"id": v["id"]} for v in violations[:5]]}
+        ok = sum(1 for a in audits if a["severity"] == "low")
+        violations = [a for a in audits if a["severity"] == "high"]
+        return {"disponivel": True, "auditorias_24h": total, "ok_pct": round(ok / total * 100) if total else 100, "flags": sum(1 for a in audits if a["severity"] == "medium"), "violacoes": [{"id": v["id"]} for v in violations[:5]]}
     except Exception:
         return EMPTY_STATE["compliance"]
 

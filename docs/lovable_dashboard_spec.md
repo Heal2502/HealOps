@@ -9,7 +9,7 @@ A Heal e uma plataforma de promocao medica via IA para laboratorios farmaceutico
 
 ## Supabase
 
-O banco ja tem 13 tabelas + views otimizadas. O Supabase client ja esta configurado em `src/integrations/supabase/client.ts`. As types precisam ser regeneradas para incluir as novas tabelas:
+O banco ja tem 11 tabelas + views otimizadas. O Supabase client ja esta configurado em `src/integrations/supabase/client.ts`. As types precisam ser regeneradas para incluir as novas tabelas:
 
 ```bash
 npx supabase gen types typescript --project-id bkurrkovgfxrozfhtpfy > src/integrations/supabase/types.ts
@@ -30,12 +30,12 @@ npx supabase gen types typescript --project-id bkurrkovgfxrozfhtpfy > src/integr
 
 ### Views SQL prontas (ja criadas no Supabase)
 
-- `v_campaign_overview` — Resumo por campanha (total_doctors, active, completed, opted_out, avg_touchpoint, completion_pct)
-- `v_doctor_engagement` — Engajamento por medico (messages_sent/delivered/read/replied, read_rate_pct, reply_rate_pct)
-- `v_message_stats` — Metricas de mensagem por campanha (sent, delivered, read, replied, failed, read_rate_pct)
-- `v_compliance_summary` — Compliance por dia (ok/attention/violation counts, compliance_score_pct)
+- `v_campaign_overview` — Resumo por campanha (campaign_status, active_doctors, opted_out_doctors, total_doctors, completion_pct, started_at, ended_at)
+- `v_doctor_engagement` — Engajamento por medico (messages_sent, messages_delivered, messages_read, messages_replied, read_rate_pct)
+- `v_message_stats` — Metricas de mensagem por campanha (sent, read, replied, avg_response_time_seconds)
+- `v_compliance_summary` — Compliance por dia (log_date, ok_count, attention_count, violation_count, compliance_score_pct)
 - `v_onboarding_progress` — Progresso do onboarding (total_tasks, completed_tasks, progress_pct)
-- `v_knowledge_base_status` — Status dos materiais (document_type, status, has_embedding)
+- `v_knowledge_base_status` — Status dos materiais (item_id, type, file_url, has_embedding, embedding_status)
 
 ### RLS
 
@@ -43,7 +43,7 @@ Todos os dados sao filtrados automaticamente por `client_id` via Row Level Secur
 
 ### Funcao auxiliar
 
-- `get_my_client_id()` — Retorna o client_id do usuario autenticado (usar para queries customizadas)
+- `get_my_client_id()` — Retorna o client_id do usuario autenticado. Implementada como: `select id from clients where user_id = auth.uid() limit 1`
 
 ## Auth Flow
 
@@ -53,15 +53,18 @@ Rota: `/client/login`
 
 - Form com email + password (mesmo padrao do AdminLogin.tsx existente)
 - Usar Supabase Auth `signInWithPassword`
-- Apos login, buscar `client_users` para obter o `client_id` e `role` do usuario
+- Apos login, buscar tabela `clients` onde `user_id = auth.uid()` para obter `client_id`
+- Buscar role em `user_roles` onde `user_id = auth.uid()`
 - Redirecionar para `/client`
-- Se nao encontrar em `client_users`, mostrar erro "Acesso nao autorizado"
+- Se nao encontrar em `clients`, mostrar erro "Acesso nao autorizado"
+
+> NAO usar `client_users` -- essa tabela nao existe em producao.
 
 ### Protecao de rotas
 
-- Criar um `ClientAuthGuard` que verifica sessao + existencia em `client_users`
+- Criar um `ClientAuthGuard` que verifica sessao + existencia em `clients`
 - Armazenar `client_id` e `role` em um React Context (`ClientContext`)
-- Roles: `admin` (pode pausar campanhas, aprovar materiais), `editor` (pode editar notas), `viewer` (somente leitura)
+- Roles (de `user_roles`): `admin` (pode pausar campanhas), `editor`, `viewer` (somente leitura)
 
 ## Rotas
 
@@ -80,24 +83,24 @@ Rota: `/client/login`
 ### ClientLayout
 
 - **Sidebar esquerda** (colapsavel em mobile):
-  - Logo do lab (placeholder se nao configurado)
+  - Logo do lab (de `clients.logo_url`, placeholder se nulo)
   - Nome do lab (de `clients.name`)
   - Menu: Visao Geral, Campanhas, Medicos, Materiais, Compliance
-  - Badge com role do usuario
+  - Badge com role do usuario (de `user_roles`)
   - Botao de logout
 - **Topbar**:
   - Titulo da pagina atual
-  - Notificacao badge (count de compliance violations nao resolvidas)
+  - Notificacao badge (count de compliance logs com severity=high nao resolvidos)
 
 ## Paginas
 
 ### 1. Visao Geral (`/client`)
 
 **KPI Cards** (topo, 4 cards em grid):
-- Total de medicos ativos (query: `campaign_doctors WHERE status = 'active'`)
-- Mensagens enviadas este mes (query: `messages WHERE direction = 'outbound' AND created_at >= inicio do mes`)
-- Taxa de leitura (de `v_message_stats`, media ponderada)
-- Compliance score (de `v_compliance_summary`, ultimo dia)
+- Total de medicos ativos (query: `doctors WHERE status = 'active'`)
+- Mensagens enviadas este mes (query: `messages WHERE sent_at >= inicio do mes`)
+- Taxa de leitura (de `v_message_stats`, coluna `read` / `sent`)
+- Compliance score (de `v_compliance_summary`, coluna `compliance_score_pct` do ultimo dia)
 
 **Campanhas Ativas** (secao):
 - Cards de campanhas ativas com:
@@ -105,15 +108,15 @@ Rota: `/client/login`
   - Barra de progresso (avg_touchpoint / touchpoints)
   - Numero de medicos ativos
   - Mini sparkline de mensagens por dia (ultimos 7 dias)
-- Fonte: `v_campaign_overview WHERE status = 'active'`
+- Fonte: `v_campaign_overview WHERE campaign_status = 'active'`
 
 **Engajamento Recente** (secao):
 - Recharts AreaChart com mensagens enviadas vs lidas vs respondidas por dia (ultimos 30 dias)
-- Fonte: `messages` agrupadas por dia
+- Fonte: `messages` agrupadas por dia usando `sent_at`
 
 **Compliance Status** (secao compacta):
-- Barra colorida: verde (ok), amarelo (attention), vermelho (violation)
-- Porcentagem de compliance
+- Barra colorida: verde (low/ok), amarelo (medium/attention), vermelho (high/violation)
+- Porcentagem de compliance (`compliance_score_pct`)
 - Link para `/client/compliance`
 
 ### 2. Campanhas (`/client/campaigns`)
@@ -122,7 +125,7 @@ Rota: `/client/login`
 - Nome, produto, status badge (draft/active/paused/completed/cancelled)
 - Metricas: medicos, touchpoints, read_rate_pct, reply_rate_pct
 - Filtros: status, produto
-- Se role = admin: botao pausar/retomar
+- Se role = admin (via `user_roles`): botao pausar/retomar
 
 Fonte: `v_campaign_overview`
 
@@ -130,21 +133,21 @@ Fonte: `v_campaign_overview`
 
 **Header**:
 - Nome da campanha, produto, status
-- Botao pausar/retomar (admin only)
+- Botao pausar/retomar (admin only, via `user_roles`)
 
 **Metricas** (KPI Cards):
-- Total medicos, ativos, completados, opted_out
-- Mensagens enviadas, lidas, respondidas
-- Taxa de leitura, taxa de resposta
+- total_doctors, active_doctors, opted_out_doctors (de `v_campaign_overview`)
+- sent, read, replied (de `v_message_stats`)
+- avg_response_time_seconds (de `v_message_stats`)
 
 **Tabela de Medicos** (paginada):
-- Nome, CRM, especialidade
-- Touchpoint atual / total
-- Status (active/completed/opted_out/paused)
-- Ultima mensagem, proxima mensagem
+- Nome, CRM, especialidade, cidade, estado
+- Status (active/inactive/pending), opted_out
 - Click expande para ver timeline de mensagens
 
-Fonte: `v_doctor_engagement WHERE campaign_id = :id`
+Fonte: `doctors WHERE campaign_id = :id` + `v_doctor_engagement`
+
+> NAO usar campaign_doctors -- essa tabela nao existe em producao.
 
 **Grafico de Engajamento**:
 - Recharts LineChart: mensagens por dia, delivery status breakdown
@@ -153,24 +156,25 @@ Fonte: `v_doctor_engagement WHERE campaign_id = :id`
 ### 4. Medicos (`/client/doctors`)
 
 **Tabela paginada** com busca e filtros:
-- Nome, CRM, estado CRM, especialidade
-- Status de consentimento (pending/opted_in/opted_out)
-- Campanhas ativas (count)
+- Nome, CRM, estado, especialidade, cidade, categoria
+- Status (active/inactive/pending), opted_out
 - Ultima interacao
 
-Filtros: especialidade, consent_status, estado
+Filtros: especialidade, status, estado
 
-Fonte: `doctors` + `campaign_doctors` (join)
+Fonte: `doctors` direto (sem join com campaign_doctors)
 
 ### 5. Materiais (`/client/materials`)
 
 **Grid de cards** com materiais:
-- Titulo, tipo (bula/estudo_clinico/material_promocional/guia_marca)
-- Status badge: pending (amarelo), approved (verde), rejected (vermelho), archived (cinza)
-- Data de upload, quem aprovou
-- Indicador de embedding (se RAG esta pronto)
+- Titulo, tipo (coluna `type` de `knowledge_base_items`)
+- Indicador de embedding: `has_embedding` (boolean) e `embedding_status` (pending/processing/done/failed)
+- Data de upload (`created_at`)
+- URL do arquivo (`file_url`)
 
-Fonte: `v_knowledge_base_status`
+Fonte: `v_knowledge_base_status` -- colunas: `item_id`, `type`, `file_url`, `has_embedding`, `embedding_status`
+
+> NAO usar `knowledge_base` -- a tabela em producao e `knowledge_base_items`.
 
 ### 6. Compliance (`/client/compliance`)
 
@@ -179,21 +183,23 @@ Fonte: `v_knowledge_base_status`
 - Trend dos ultimos 7 dias (sparkline)
 
 **Timeline** (lista):
-- Auditorias por dia, agrupadas
-- Cada auditoria mostra: status (ok/attention/violation), detalhes, acao recomendada
-- Violacoes destacadas em vermelho com botao "ver conversa"
+- Logs por dia, agrupados por `log_date`
+- Cada log mostra: severity (low/medium/high), category, description
+- Logs com severity=high destacados em vermelho
 
 **Grafico**:
-- Recharts BarChart empilhado: ok vs attention vs violation por dia (ultimos 30 dias)
+- Recharts BarChart empilhado: `ok_count` vs `attention_count` vs `violation_count` por `log_date` (ultimos 30 dias)
 
-Fonte: `v_compliance_summary` + `compliance_audits`
+Fonte: `v_compliance_summary` + `compliance_logs`
+
+> NAO usar `compliance_audits` -- a tabela em producao e `compliance_logs` com coluna `severity` (nao `status`).
 
 ## Supabase Realtime
 
 Habilitar subscriptions para atualizacao em tempo real:
 - `messages` — Novas mensagens aparecem na timeline
-- `campaign_doctors` — Progresso de touchpoint atualiza live
-- `compliance_audits` — Novas auditorias atualizam o score
+- `doctors` — Progresso e status atualizam live (sem campaign_doctors)
+- `compliance_logs` — Novos logs atualizam o score (sem compliance_audits)
 
 Implementar com `supabase.channel('changes').on('postgres_changes', ...)`.
 

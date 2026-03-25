@@ -1,146 +1,119 @@
--- ============================================
--- HEAL — Views para Dashboard Cliente
--- Execute no Supabase SQL Editor após initial_schema.sql
+﻿-- ============================================
+-- HEAL -- Views para Dashboard Cliente
+-- These views are already deployed -- this file is for documentation/recreation only.
+-- Fontes: campaigns, doctors, messages, compliance_logs,
+--         knowledge_base_items, onboarding_tasks, clients
 -- ============================================
 
--- Resumo de campanhas por client_id
--- Usado em: /client (overview) e /client/campaigns
+-- v_campaign_overview
+-- Resumo de campanhas: total/active/opted_out doctors, completion_pct
+-- Construida a partir de campaigns + doctors (via doctors.campaign_id, sem campaign_doctors)
 create or replace view v_campaign_overview as
 select
   c.id as campaign_id,
   c.client_id,
   c.name as campaign_name,
-  c.product_name,
-  c.status,
-  c.touchpoints,
-  c.touchpoint_interval_days,
-  c.started_at,
-  count(cd.id) as total_doctors,
-  count(cd.id) filter (where cd.status = 'active') as active_doctors,
-  count(cd.id) filter (where cd.status = 'completed') as completed_doctors,
-  count(cd.id) filter (where cd.status = 'opted_out') as opted_out_doctors,
-  coalesce(avg(cd.current_touchpoint)::numeric(5,1), 0) as avg_touchpoint,
+  c.status as campaign_status,
+  count(d.id) filter (where d.status = 'active') as active_doctors,
+  count(d.id) filter (where d.opted_out = true) as opted_out_doctors,
+  count(d.id) as total_doctors,
   round(
-    count(cd.id) filter (where cd.status = 'completed')::numeric
-    / nullif(count(cd.id), 0) * 100
-  ) as completion_pct
+    count(d.id) filter (where d.onboarded_at is not null)::numeric
+    / nullif(count(d.id), 0) * 100
+  ) as completion_pct,
+  c.started_at,
+  c.ended_at
 from campaigns c
-left join campaign_doctors cd on cd.campaign_id = c.id
+left join doctors d on d.campaign_id = c.id
 group by c.id;
 
--- Estatísticas de engajamento por médico
--- Usado em: /client/campaigns/:id e /client/doctors
+-- v_compliance_summary
+-- Resumo de compliance por client e dia
+-- severity: low=ok, medium=attention, high=violation
+-- Construida a partir de compliance_logs (NAO compliance_audits)
+create or replace view v_compliance_summary as
+select
+  cl.client_id,
+  date_trunc('day', cl.logged_at)::date as log_date,
+  count(cl.id) filter (where cl.severity = 'low') as ok_count,
+  count(cl.id) filter (where cl.severity = 'medium') as attention_count,
+  count(cl.id) filter (where cl.severity = 'high') as violation_count,
+  round(
+    count(cl.id) filter (where cl.severity = 'low')::numeric
+    / nullif(count(cl.id), 0) * 100
+  ) as compliance_score_pct
+from compliance_logs cl
+group by cl.client_id, date_trunc('day', cl.logged_at);
+
+-- v_doctor_engagement
+-- Engajamento por medico: mensagens enviadas/entregues/lidas/respondidas
+-- Construida a partir de doctors + messages (via messages.doctor_id, sem campaign_doctors)
 create or replace view v_doctor_engagement as
 select
   d.id as doctor_id,
   d.client_id,
   d.name as doctor_name,
   d.specialty,
-  d.crm,
-  d.crm_state,
-  d.consent_status,
-  cd.campaign_id,
-  cd.current_touchpoint,
-  cd.status as campaign_status,
-  cd.last_contact_at,
-  cd.next_contact_at,
+  d.city,
+  d.state,
+  d.category,
   count(m.id) filter (where m.direction = 'outbound') as messages_sent,
-  count(m.id) filter (where m.delivery_status = 'delivered') as messages_delivered,
-  count(m.id) filter (where m.delivery_status = 'read') as messages_read,
-  count(m.id) filter (where m.delivery_status = 'replied') as messages_replied,
+  count(m.id) filter (where m.delivered_at is not null) as messages_delivered,
+  count(m.id) filter (where m.read_at is not null) as messages_read,
+  count(m.id) filter (where m.replied_at is not null) as messages_replied,
   round(
-    count(m.id) filter (where m.delivery_status = 'read')::numeric
+    count(m.id) filter (where m.read_at is not null)::numeric
     / nullif(count(m.id) filter (where m.direction = 'outbound'), 0) * 100
-  ) as read_rate_pct,
-  round(
-    count(m.id) filter (where m.delivery_status = 'replied')::numeric
-    / nullif(count(m.id) filter (where m.direction = 'outbound'), 0) * 100
-  ) as reply_rate_pct
+  ) as read_rate_pct
 from doctors d
-left join campaign_doctors cd on cd.doctor_id = d.id
-left join conversations conv on conv.doctor_id = d.id and conv.campaign_id = cd.campaign_id
-left join messages m on m.conversation_id = conv.id
-group by d.id, cd.campaign_id, cd.current_touchpoint, cd.status, cd.last_contact_at, cd.next_contact_at;
+left join messages m on m.doctor_id = d.id
+group by d.id;
 
--- Métricas de mensagens agregadas por campanha
--- Usado em: /client/campaigns e KPICards
+-- v_knowledge_base_status
+-- Status dos materiais na base de conhecimento
+-- Construida a partir de knowledge_base_items (NAO knowledge_base)
+-- Colunas: item_id (nao material_id), type (nao document_type), file_url (nao file_path)
+create or replace view v_knowledge_base_status as
+select
+  kbi.client_id,
+  kbi.id as item_id,
+  kbi.title,
+  kbi.type,
+  kbi.has_embedding,
+  kbi.embedding_status,
+  kbi.last_synced_at,
+  kbi.created_at
+from knowledge_base_items kbi;
+
+-- v_message_stats
+-- Metricas de mensagens por campanha
+-- Colunas: sent, read, replied, avg_response_time_seconds (sem delivered, sem failed)
+-- Construida a partir de campaigns + messages
 create or replace view v_message_stats as
 select
   camp.id as campaign_id,
   camp.client_id,
   camp.name as campaign_name,
-  count(m.id) as total_messages,
-  count(m.id) filter (where m.direction = 'outbound') as sent,
-  count(m.id) filter (where m.delivery_status = 'delivered') as delivered,
-  count(m.id) filter (where m.delivery_status = 'read') as "read",
-  count(m.id) filter (where m.delivery_status = 'replied') as replied,
-  count(m.id) filter (where m.delivery_status = 'failed') as failed,
-  count(m.id) filter (where m.direction = 'inbound') as inbound,
-  round(
-    count(m.id) filter (where m.delivery_status = 'read')::numeric
-    / nullif(count(m.id) filter (where m.direction = 'outbound'), 0) * 100
-  ) as read_rate_pct,
-  round(
-    count(m.id) filter (where m.delivery_status = 'replied')::numeric
-    / nullif(count(m.id) filter (where m.direction = 'outbound'), 0) * 100
-  ) as reply_rate_pct,
-  coalesce(avg(m.response_time_ms) filter (where m.direction = 'outbound'), 0)::integer as avg_response_time_ms
+  count(m.id) filter (where m.sent_at is not null) as sent,
+  count(m.id) filter (where m.read_at is not null) as read,
+  count(m.id) filter (where m.replied_at is not null) as replied,
+  coalesce(avg(m.response_time_seconds) filter (where m.response_time_seconds is not null), 0)::integer as avg_response_time_seconds
 from campaigns camp
-left join conversations conv on conv.campaign_id = camp.id
-left join messages m on m.conversation_id = conv.id
+left join messages m on m.campaign_id = camp.id
 group by camp.id;
 
--- Resumo de compliance por client_id
--- Usado em: /client/compliance
-create or replace view v_compliance_summary as
-select
-  conv.client_id,
-  date_trunc('day', ca.audit_date)::date as audit_day,
-  count(ca.id) as total_audits,
-  count(ca.id) filter (where ca.status = 'ok') as ok_count,
-  count(ca.id) filter (where ca.status = 'attention') as attention_count,
-  count(ca.id) filter (where ca.status = 'violation') as violation_count,
-  round(
-    count(ca.id) filter (where ca.status = 'ok')::numeric
-    / nullif(count(ca.id), 0) * 100
-  ) as compliance_score_pct
-from compliance_audits ca
-join conversations conv on conv.id = ca.conversation_id
-group by conv.client_id, date_trunc('day', ca.audit_date);
-
--- Progresso do onboarding por client_id
--- Usado em: /client (overview)
+-- v_onboarding_progress
+-- Progresso do onboarding por client
+-- Construida a partir de clients + onboarding_tasks
 create or replace view v_onboarding_progress as
 select
   c.id as client_id,
-  c.name as client_name,
-  c.status as client_status,
-  c.onboarding_started_at,
   count(ot.id) as total_tasks,
   count(ot.id) filter (where ot.status = 'completed') as completed_tasks,
-  count(ot.id) filter (where ot.status = 'in_progress') as in_progress_tasks,
-  count(ot.id) filter (where ot.status = 'blocked') as blocked_tasks,
   round(
     count(ot.id) filter (where ot.status = 'completed')::numeric
     / nullif(count(ot.id), 0) * 100
-  ) as progress_pct,
-  max(ot.stage) filter (where ot.status = 'completed') as last_completed_stage
+  ) as progress_pct
 from clients c
 left join onboarding_tasks ot on ot.client_id = c.id
 group by c.id;
-
--- Status dos materiais na base de conhecimento
--- Usado em: /client/materials
-create or replace view v_knowledge_base_status as
-select
-  kb.client_id,
-  kb.id as material_id,
-  kb.title,
-  kb.document_type,
-  kb.status,
-  kb.approved_by,
-  kb.approved_at,
-  kb.file_path,
-  kb.created_at,
-  case when kb.embedding is not null then true else false end as has_embedding
-from knowledge_base kb;

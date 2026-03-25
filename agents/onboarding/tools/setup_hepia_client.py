@@ -15,7 +15,7 @@ O que faz:
     4. Gera embeddings e insere na tabela `knowledge_base`
     5. Importa CSV de médicos para tabela `doctors`
     6. Cria registro de campanha na tabela `campaigns`
-    7. Vincula médicos à campanha em `campaign_doctors`
+    7. Insere médicos com campaign_id na tabela `doctors` (sem campaign_doctors)
 """
 
 import argparse
@@ -201,7 +201,7 @@ def cmd_setup(slug: str, dry_run: bool):
     print(f"    slug: {slug}")
 
     # 2. Knowledge base entries (materiais textuais)
-    print(f"\n[2] KNOWLEDGE_BASE — {len(content_library)} materiais do content_library.csv")
+    print(f"\n[2] KNOWLEDGE_BASE_ITEMS — {len(content_library)} materiais do content_library.csv")
     kb_operations = []
     if os.path.exists(received_dir):
         for fname in os.listdir(received_dir):
@@ -219,26 +219,30 @@ def cmd_setup(slug: str, dry_run: bool):
             if ext in EXTRACTABLE_EXTENSIONS:
                 text = extract_text_from_file(fpath)
                 kb_payload = {
-                    "table": "knowledge_base",
+                    "table": "knowledge_base_items",
                     "action": "insert",
                     "data": {
                         "client_id": f"[UUID do cliente {slug}]",
                         "title": name_no_ext,
-                        "document_type": doc_type,
-                        "file_path": f"uploads/client_{{uuid}}/{fname}",
+                        "type": doc_type,
+                        "file_url": f"uploads/client_{{uuid}}/{fname}",
+                        "embedding_status": "pending",
+                        "has_embedding": False,
                     },
                     "note": description or ""
                 }
             else:
                 # Arquivo de mídia — inserir apenas metadados
                 kb_payload = {
-                    "table": "knowledge_base",
+                    "table": "knowledge_base_items",
                     "action": "insert",
                     "data": {
                         "client_id": f"[UUID do cliente {slug}]",
                         "title": name_no_ext,
-                        "document_type": doc_type,
-                        "file_path": f"uploads/client_{{uuid}}/{fname}",
+                        "type": doc_type,
+                        "file_url": f"uploads/client_{{uuid}}/{fname}",
+                        "embedding_status": "pending",
+                        "has_embedding": False,
                     }
                 }
             kb_operations.append(kb_payload)
@@ -318,12 +322,14 @@ def cmd_setup(slug: str, dry_run: bool):
             kb_rows.append({
                 "client_id": client_id,
                 "title": name_no_ext,
-                "document_type": doc_type,
-                "file_path": f"uploads/{client_id}/{fname}",
+                "type": doc_type,
+                "file_url": f"uploads/{client_id}/{fname}",
+                "embedding_status": "pending",
+                "has_embedding": False,
             })
     if kb_rows:
-        sb.table("knowledge_base").insert(kb_rows).execute()
-        print(f"[2] {len(kb_rows)} materiais inseridos em knowledge_base")
+        sb.table("knowledge_base_items").insert(kb_rows).execute()
+        print(f"[2] {len(kb_rows)} materiais inseridos em knowledge_base_items")
 
     campaign_res = sb.table("campaigns").insert({
         "client_id": client_id,
@@ -338,25 +344,19 @@ def cmd_setup(slug: str, dry_run: bool):
         consent = d.get("consent_status", "pending")
         return {
             "client_id": client_id,
+            "campaign_id": campaign_id,
             "name": d.get("nome", ""),
             "crm": d.get("crm", ""),
-            "crm_state": d.get("estado_crm", ""),
             "specialty": d.get("especialidade", ""),
-            "consent_status": consent,
+            "state": d.get("estado_crm", ""),
+            "status": "active" if consent == "opted_in" else "inactive" if consent == "opted_out" else "pending",
+            "opted_out": consent == "opted_out",
         }
 
     doctor_rows = [_map_doctor(d) for d in doctors]
     if doctor_rows:
-        inserted_doctors = sb.table("doctors").insert(doctor_rows).execute()
-        doctor_ids = [row["id"] for row in inserted_doctors.data]
+        sb.table("doctors").insert(doctor_rows).execute()
         print(f"[4] {len(doctor_rows)} medicos inseridos")
-
-        campaign_doctor_rows = [
-            {"campaign_id": campaign_id, "doctor_id": did, "current_touchpoint": 0, "status": "pending"}
-            for did in doctor_ids
-        ]
-        sb.table("campaign_doctors").insert(campaign_doctor_rows).execute()
-        print(f"[5] {len(campaign_doctor_rows)} vinculos campaign_doctors criados")
 
     summary["status"] = "success"
     summary["client_id"] = client_id
