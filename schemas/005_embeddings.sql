@@ -11,9 +11,9 @@ create extension if not exists vector;
 alter table knowledge_base_items
   add column if not exists extracted_text text;
 
--- 3. Adicionar coluna de embedding (voyage-3-lite = 1024 dims)
+-- 3. Adicionar coluna de embedding (voyage-3-lite = 512 dims)
 alter table knowledge_base_items
-  add column if not exists embedding vector(1024);
+  add column if not exists embedding vector(512);
 
 -- 4. Indice HNSW para busca de similaridade por coseno
 create index if not exists idx_kb_items_embedding

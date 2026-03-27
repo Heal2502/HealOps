@@ -12,7 +12,7 @@ from dotenv import load_dotenv
 ROOT_DIR = Path(__file__).parent.parent
 load_dotenv(ROOT_DIR / ".env")
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "")
-SERVICE_KEY = os.environ.get("AGENT_API_KEY") or os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")
+SERVICE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY") or os.environ.get("SUPABASE_ANON_KEY", "")
 VOYAGE_API_KEY = os.environ.get("VOYAGE_API_KEY", "")
 STORAGE_BUCKET = "materials"
 EMBEDDING_MODEL = "voyage-3-lite"
