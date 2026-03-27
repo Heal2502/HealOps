@@ -77,8 +77,11 @@ def run_agent(agent_key, message):
     """Roda o agente via claude -p e retorna a resposta."""
     agent = AGENTS[agent_key]
     try:
+        cmd = [CLAUDE_CMD, "-p", message]
+        if CLAUDE_CMD.endswith(".cmd"):
+            cmd = ["cmd", "/c"] + cmd
         result = subprocess.run(
-            [CLAUDE_CMD, "-p", message],
+            cmd,
             capture_output=True,
             text=True,
             encoding="utf-8",
