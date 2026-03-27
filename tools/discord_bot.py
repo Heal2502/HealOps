@@ -17,6 +17,7 @@ Variaveis necessarias no .env:
 
 import asyncio
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -26,6 +27,21 @@ from dotenv import load_dotenv
 
 ROOT_DIR = Path(__file__).parent.parent
 load_dotenv(ROOT_DIR / ".env")
+
+def _find_claude():
+    found = shutil.which("claude") or shutil.which("claude.cmd")
+    if found:
+        return found
+    candidates = [
+        Path.home() / "AppData" / "Roaming" / "npm" / "claude.cmd",
+        Path.home() / "AppData" / "Local" / "Programs" / "claude" / "claude.exe",
+    ]
+    for c in candidates:
+        if c.exists():
+            return str(c)
+    return "claude"
+
+CLAUDE_CMD = _find_claude()
 
 DISCORD_BOT_TOKEN = os.environ.get("DISCORD_BOT_TOKEN", "")
 DISCORD_SERVER_ID = int(os.environ.get("DISCORD_SERVER_ID", "0") or "0")
@@ -62,7 +78,7 @@ def run_agent(agent_key, message):
     agent = AGENTS[agent_key]
     try:
         result = subprocess.run(
-            ["claude", "-p", message, "--directory", agent["directory"]],
+            [CLAUDE_CMD, "-p", message, "--directory", agent["directory"]],
             capture_output=True,
             text=True,
             encoding="utf-8",
