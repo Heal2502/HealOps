@@ -78,7 +78,7 @@ def run_agent(agent_key, message):
     agent = AGENTS[agent_key]
     try:
         cmd = [CLAUDE_CMD, "-p", message]
-        if CLAUDE_CMD.endswith(".cmd"):
+        if CLAUDE_CMD.lower().endswith(".cmd"):
             cmd = ["cmd", "/c"] + cmd
         result = subprocess.run(
             cmd,
