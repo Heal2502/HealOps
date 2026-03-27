@@ -78,12 +78,12 @@ def run_agent(agent_key, message):
     agent = AGENTS[agent_key]
     try:
         result = subprocess.run(
-            [CLAUDE_CMD, "-p", message, "--directory", agent["directory"]],
+            [CLAUDE_CMD, "-p", message],
             capture_output=True,
             text=True,
             encoding="utf-8",
             timeout=300,
-            cwd=str(ROOT_DIR),
+            cwd=agent["directory"],
         )
         output = result.stdout.strip()
         if result.returncode != 0 and not output:
