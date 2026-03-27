@@ -49,6 +49,15 @@ REQUIRED_TEMPLATES_FILLED = [
 
 DOCTOR_CSV_REQUIRED_COLUMNS = {"nome", "crm", "estado_crm", "especialidade", "telefone", "consent_status"}
 VALID_CONSENT_STATUS = {"pending", "opted_in"}
+# Mapeamento de valores alternativos enviados pelo frontend
+CONSENT_STATUS_MAP = {
+    "accepted": "opted_in",
+    "approved": "opted_in",
+    "yes": "opted_in",
+    "declined": "opted_out",
+    "rejected": "opted_out",
+    "no": "opted_out",
+}
 VALID_UF = {"AC","AL","AP","AM","BA","CE","DF","ES","GO","MA","MT","MS","MG","PA","PB","PR","PE","PI","RJ","RN","RS","RO","RR","SC","SP","SE","TO"}
 
 
@@ -70,46 +79,77 @@ def find_file_starting_with(files: list[str], prefix: str) -> str | None:
     return None
 
 
+def normalize_phone(phone: str) -> str:
+    """Normaliza telefone: remove formatacao, adiciona DDI 55 se necessario."""
+    digits = "".join(c for c in phone if c.isdigit())
+    if len(digits) in (10, 11):  # DDD+numero sem DDI
+        digits = "55" + digits
+    return digits
+
+
+def normalize_consent(consent: str) -> str:
+    """Mapeia valores alternativos de consent_status para os valores canônicos."""
+    c = consent.strip().lower()
+    return CONSENT_STATUS_MAP.get(c, c)
+
+
 def validate_doctor_csv(csv_path: str) -> list[str]:
-    """Valida o formato do CSV de médicos. Retorna lista de erros."""
+    """Valida e normaliza o CSV de médicos. Reescreve o arquivo com dados normalizados. Retorna lista de erros."""
     errors = []
     try:
         import csv
         with open(csv_path, encoding="utf-8-sig") as f:
             reader = csv.DictReader(f)
-            columns = set(c.strip().lower() for c in (reader.fieldnames or []))
+            fieldnames = reader.fieldnames or []
+            columns = set(c.strip().lower() for c in fieldnames)
             missing_cols = DOCTOR_CSV_REQUIRED_COLUMNS - columns
             if missing_cols:
                 errors.append(f"CSV de médicos: colunas obrigatórias ausentes: {sorted(missing_cols)}")
-                return errors  # Não continuar sem colunas
+                return errors
 
-            for i, row in enumerate(reader, start=2):
-                nome = (row.get("nome") or "").strip()
-                telefone = (row.get("telefone") or "").strip()
-                crm = (row.get("crm") or "").strip()
-                estado_crm = (row.get("estado_crm") or "").strip().upper()
-                consent = (row.get("consent_status") or "").strip().lower()
+            rows = list(reader)
 
-                if not nome:
-                    errors.append(f"Linha {i}: campo 'nome' vazio")
-                if not telefone:
-                    errors.append(f"Linha {i}: campo 'telefone' vazio")
-                elif not telefone.isdigit() or len(telefone) < 12:
-                    errors.append(f"Linha {i}: telefone inválido '{telefone}' (use DDI+DDD+número, somente dígitos, mín. 12 chars)")
-                if not crm.isdigit():
-                    errors.append(f"Linha {i}: CRM '{crm}' inválido (somente dígitos)")
-                if estado_crm not in VALID_UF:
-                    errors.append(f"Linha {i}: estado_crm '{estado_crm}' inválido (use UF de 2 letras)")
-                if consent not in VALID_CONSENT_STATUS:
-                    errors.append(f"Linha {i}: consent_status '{consent}' inválido (use 'pending' ou 'opted_in')")
+        normalized_rows = []
+        for i, row in enumerate(rows, start=2):
+            nome = (row.get("nome") or "").strip()
+            telefone = normalize_phone((row.get("telefone") or "").strip())
+            crm = (row.get("crm") or "").strip()
+            estado_crm = (row.get("estado_crm") or "").strip().upper()
+            consent = normalize_consent(row.get("consent_status") or "")
 
-                if len(errors) >= 10:
-                    errors.append("... (muitos erros, verificar arquivo completo)")
-                    break
+            if not nome:
+                errors.append(f"Linha {i}: campo 'nome' vazio")
+            if not telefone:
+                errors.append(f"Linha {i}: campo 'telefone' vazio")
+            elif not telefone.isdigit() or len(telefone) < 12:
+                errors.append(f"Linha {i}: telefone '{telefone}' nao normalizavel (esperado DDI+DDD+numero >= 12 digitos)")
+            if not crm.isdigit():
+                errors.append(f"Linha {i}: CRM '{crm}' invalido (somente digitos)")
+            if estado_crm not in VALID_UF:
+                errors.append(f"Linha {i}: estado_crm '{estado_crm}' invalido (UF de 2 letras)")
+            if consent not in VALID_CONSENT_STATUS and consent not in ("opted_out",):
+                errors.append(f"Linha {i}: consent_status '{consent}' invalido")
+
+            normalized_row = dict(row)
+            normalized_row["telefone"] = telefone
+            normalized_row["consent_status"] = consent
+            normalized_rows.append(normalized_row)
+
+            if len(errors) >= 10:
+                errors.append("... (muitos erros, verificar arquivo completo)")
+                break
+
+        # Reescrever CSV normalizado (sem erros de parse, apenas erros irrecuperaveis bloqueiam)
+        if not errors:
+            with open(csv_path, "w", encoding="utf-8", newline="") as f:
+                writer = csv.DictWriter(f, fieldnames=fieldnames)
+                writer.writeheader()
+                writer.writerows(normalized_rows)
+
     except UnicodeDecodeError:
-        errors.append("CSV de médicos: encoding inválido. Salve como UTF-8 (no Excel: Arquivo → Salvar como → CSV UTF-8).")
+        errors.append("CSV de medicos: encoding invalido. Salve como UTF-8.")
     except Exception as e:
-        errors.append(f"Erro ao ler CSV de médicos: {e}")
+        errors.append(f"Erro ao ler CSV de medicos: {e}")
     return errors
 
 
@@ -160,7 +200,7 @@ def cmd_validate(slug: str) -> dict:
             if csv_errors:
                 present.append(f"Base de médicos — {medicos_found} (com erros de formato)")
             else:
-                present.append(f"Base de médicos — {medicos_found} ✓")
+                present.append(f"Base de médicos — {medicos_found} OK")
     else:
         missing.append("Base de médicos (arquivo 'medicos.csv')")
 

@@ -316,6 +316,46 @@ Chaves disponíveis por etapa:
 - Erro no `setup_hepia_client.py` → NÃO tentar novamente — Discord `#duvidas`
 - Formato incompatível de CSV → Discord `#duvidas`
 
+## Cenário D: Trigger via Dashboard Lovable (agent_commands)
+
+O dashboard `/client/onboarding` insere em `agent_commands`:
+- `command_type = 'run_onboarding'`
+- `payload = { slug, company_name, file_urls: { eficacia, ... }, files_count }`
+- `status = 'pending'`
+
+Arquivos já em Supabase Storage: `client-materials/{client_id}/{prefix}.{ext}`
+
+### Polling pelo agente
+
+```bash
+GET https://{SUPABASE_URL}/functions/v1/trigger-onboarding
+Authorization: Bearer {SUPABASE_SERVICE_ROLE_KEY}
+```
+
+Resposta: `{ command: { id, client_id, payload, clients: { name, slug } } }`
+Sem pendentes: `{ command: null }`
+
+O GET já marca o comando como `processing` e atualiza `onboarding_submissions` automaticamente.
+
+### Baixar arquivos
+
+Cada entry de `payload.file_urls` é um storage path `client-materials/{client_id}/{prefix}.{ext}`.
+Baixar via Supabase MCP e salvar em `.tmp/onboarding_{slug}/received/`.
+Então rodar o fluxo normal (Cenário B → C).
+
+### Marcar conclusão
+
+```bash
+POST https://{SUPABASE_URL}/functions/v1/trigger-onboarding
+Authorization: Bearer {SUPABASE_SERVICE_ROLE_KEY}
+Body: { "command_id": "...", "status": "completed", "result": {...}, "error_message": null }
+```
+
+Atualiza `agent_commands.status` + `onboarding_submissions.status`.
+O frontend recebe via Supabase Realtime automaticamente.
+
+---
+
 ## Notas
 
 - Os templates genéricos estão em `agents/onboarding/templates/` — não modificar sem autorização do humano
