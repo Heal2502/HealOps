@@ -291,13 +291,12 @@ def cmd_setup(slug: str, dry_run: bool):
     }
 
     if dry_run:
-            print("[DRY-RUN CONCLUIDO]")
+        print("[DRY-RUN CONCLUIDO]")
         print("Nenhuma alteracao foi feita. Execute sem --dry-run para inserir no Supabase.")
         print(f"Operacoes planejadas: {len(operations)}")
         print(f"Medicos a importar: {len(doctors)}")
         print(f"Materiais a carregar: {len(kb_operations)}")
-        print("
-" + json.dumps(summary, ensure_ascii=False, indent=2))
+        print(json.dumps(summary, ensure_ascii=True, indent=2))
         return
 
     # --- EXECUCAO REAL ---
@@ -330,6 +329,12 @@ def cmd_setup(slug: str, dry_run: bool):
     if kb_rows:
         sb.table("knowledge_base_items").insert(kb_rows).execute()
         print(f"[2] {len(kb_rows)} materiais inseridos em knowledge_base_items")
+        print("[2b] Gerando embeddings com tools/generate_embeddings.py...")
+        import subprocess as _sp
+        _sp.run([sys.executable,
+                 os.path.join(ROOT_DIR, "tools", "generate_embeddings.py"),
+                 "--client-id", client_id, "--slug", slug],
+                cwd=ROOT_DIR)
 
     campaign_res = sb.table("campaigns").insert({
         "client_id": client_id,
@@ -361,5 +366,4 @@ def cmd_setup(slug: str, dry_run: bool):
     summary["status"] = "success"
     summary["client_id"] = client_id
     summary["campaign_id"] = campaign_id
-    print("
-" + json.dumps(summary, ensure_ascii=False, indent=2))
+    print(json.dumps(summary, ensure_ascii=True, indent=2))
