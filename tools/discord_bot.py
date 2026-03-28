@@ -1,197 +1,181 @@
-"""
-Bot Discord bidirecional para os agentes Heal.
-Roda no canal #founders e permite conversar com os agentes via prefixo !
-
-Comandos:
-    !onboarding [mensagem]   - Aciona o agente de onboarding
-    !orchestrador [mensagem] - Aciona o orquestrador
-    !ajuda                   - Lista comandos disponíveis
-
-Uso:
-    python tools/discord_bot.py
-
-Variaveis necessarias no .env:
-    DISCORD_BOT_TOKEN
-    DISCORD_SERVER_ID
-"""
-
-import asyncio
-import os
-import shutil
-import subprocess
-import sys
+import asyncio, json, os, subprocess, sys
+from collections import deque
 from pathlib import Path
-
-import discord
+import anthropic, discord
 from dotenv import load_dotenv
 
 ROOT_DIR = Path(__file__).parent.parent
 load_dotenv(ROOT_DIR / ".env")
 
-def _find_claude():
-    found = shutil.which("claude") or shutil.which("claude.cmd")
-    if found:
-        return found
-    candidates = [
-        Path.home() / "AppData" / "Roaming" / "npm" / "claude.cmd",
-        Path.home() / "AppData" / "Local" / "Programs" / "claude" / "claude.exe",
-    ]
-    for c in candidates:
-        if c.exists():
-            return str(c)
-    return "claude"
-
-CLAUDE_CMD = _find_claude()
-
+ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
 DISCORD_BOT_TOKEN = os.environ.get("DISCORD_BOT_TOKEN", "")
 DISCORD_SERVER_ID = int(os.environ.get("DISCORD_SERVER_ID", "0") or "0")
 FOUNDERS_CHANNEL_NAME = "founders"
+MAX_HISTORY = 20
 
 AGENTS = {
-    "onboarding": {
-        "directory": str(ROOT_DIR / "agents" / "onboarding"),
-        "descricao": "Gerencia onboarding de clientes pharma",
-        "emoji": "📋",
-    },
-    "orchestrador": {
-        "directory": str(ROOT_DIR / "orchestrator"),
-        "descricao": "Briefing diario e coordenacao dos agentes",
-        "emoji": "🎯",
-    },
+    "onboarding": {"directory": ROOT_DIR / "agents" / "onboarding", "emoji": "📋"},
+    "orchestrador": {"directory": ROOT_DIR / "orchestrator", "emoji": "🎯"},
 }
 
-AJUDA = """**Heal Agent — Comandos disponíveis**
+def _load_system_prompt(key):
+    p = AGENTS[key]["directory"] / "CLAUDE.md"
+    base = "Voce e um agente de operacoes da Heal. Responda em portugues."
+    return (p.read_text(encoding="utf-8") + "\nResponda sempre em portugues.") if p.exists() else base
 
-`!onboarding [pergunta]` 📋 — Agente de onboarding de clientes
-`!orchestrador [pergunta]` 🎯 — Orquestrador e briefing diário
-`!ajuda` — Mostra esta mensagem
+for key in AGENTS:
+    AGENTS[key]["system_prompt"] = _load_system_prompt(key)
 
-**Exemplos:**
-`!onboarding qual o status do cliente Heal Brasil?`
-`!orchestrador gere o briefing de hoje`
-`!onboarding liste os clientes em onboarding ativo`
-"""
+HISTORY = {}
 
+def tool_list_clients(_i):
+    f2 = ROOT_DIR / ".tmp" / "onboarding_index.json"
+    if not f2.exists(): return {"error": "onboarding_index.json not found"}
+    return json.loads(f2.read_text(encoding="utf-8"))
 
-def run_agent(agent_key, message):
-    """Roda o agente via claude -p e retorna a resposta."""
-    agent = AGENTS[agent_key]
+def tool_get_client_folder(inp):
+    slug = inp.get("slug", "").replace("-", "_")
+    for c in [slug, slug.replace("_", "-")]:
+        d = ROOT_DIR / ".tmp" / ("onboarding_" + c)
+        if d.exists():
+            return {str(p.relative_to(d)): p.stat().st_size for p in d.rglob("*") if p.is_file()}
+    return {"error": "folder not found: " + inp.get("slug", "")}
+
+def tool_read_file(inp):
+    path = Path(inp.get("path", ""))
+    if not path.is_absolute(): path = ROOT_DIR / path
+    try: path.resolve().relative_to(ROOT_DIR.resolve())
+    except ValueError: return {"error": "access denied"}
+    if not path.exists(): return {"error": "not found: " + str(path)}
+    try: return {"content": path.read_text(encoding="utf-8")}
+    except Exception as e: return {"error": str(e)}
+
+def tool_run_script(inp):
+    sp = ROOT_DIR / inp.get("script", "")
+    if not sp.exists(): return {"error": "script not found: " + inp.get("script", "")}
     try:
-        cmd = [CLAUDE_CMD, "-p", message]
-        if CLAUDE_CMD.lower().endswith(".cmd"):
-            cmd = ["cmd", "/c"] + cmd
-        result = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=300,
-            cwd=agent["directory"],
-        )
-        output = result.stdout.strip()
-        if result.returncode != 0 and not output:
-            stderr = result.stderr.strip()
-            return "Erro ao executar agente: {}".format(stderr[:500] if stderr else "erro desconhecido")
-        return output if output else "Agente nao retornou resposta."
-    except subprocess.TimeoutExpired:
-        return "Timeout: o agente demorou mais de 5 minutos para responder."
-    except FileNotFoundError:
-        return "Erro: comando claude nao encontrado. Verifique se o Claude Code CLI esta instalado."
-    except Exception as e:
-        return "Erro inesperado: {}".format(e)
+        r = subprocess.run([sys.executable, str(sp)] + [str(x) for x in inp.get("args", [])],
+            capture_output=True, text=True, encoding="utf-8", timeout=120, cwd=str(ROOT_DIR))
+        return {"stdout": r.stdout.strip(), "stderr": r.stderr.strip(), "returncode": r.returncode}
+    except subprocess.TimeoutExpired: return {"error": "timeout"}
+    except Exception as e: return {"error": str(e)}
 
+TOOL_HANDLERS = {"list_clients": tool_list_clients, "get_client_folder": tool_get_client_folder,
+                 "read_file": tool_read_file, "run_script": tool_run_script}
+
+TOOL_DEFINITIONS = [
+    {"name": "list_clients", "description": "Lista clientes no onboarding_index.json",
+     "input_schema": {"type": "object", "properties": {}, "required": []}},
+    {"name": "get_client_folder", "description": "Lista arquivos em .tmp/onboarding_{slug}/",
+     "input_schema": {"type": "object", "properties": {"slug": {"type": "string"}}, "required": ["slug"]}},
+    {"name": "read_file", "description": "Le conteudo de arquivo dentro do projeto",
+     "input_schema": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}},
+    {"name": "run_script", "description": "Executa script Python existente: manage_checklist.py, validate_materials.py, read_state.py etc.",
+     "input_schema": {"type": "object",
+       "properties": {"script": {"type": "string"}, "args": {"type": "array", "items": {"type": "string"}}},
+       "required": ["script"]}},
+]
+
+def run_agent(channel_id, agent_key, user_message):
+    ac = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
+    hkey = (channel_id, agent_key)
+    if hkey not in HISTORY: HISTORY[hkey] = deque(maxlen=MAX_HISTORY)
+    history = HISTORY[hkey]
+    history.append({"role": "user", "content": user_message})
+    messages = list(history)
+    for _ in range(10):
+        resp = ac.messages.create(model="claude-sonnet-4-6", max_tokens=4096,
+            system=AGENTS[agent_key]["system_prompt"], tools=TOOL_DEFINITIONS, messages=messages)
+        if resp.stop_reason == "end_turn":
+            text = "".join(b.text for b in resp.content if hasattr(b, "text"))
+            history.append({"role": "assistant", "content": text})
+            return text
+        if resp.stop_reason == "tool_use":
+            messages.append({"role": "assistant", "content": resp.content})
+            results = []
+            for block in resp.content:
+                if block.type == "tool_use":
+                    h = TOOL_HANDLERS.get(block.name)
+                    r = h(block.input) if h else {"error": "unknown tool"}
+                    results.append({"type": "tool_result", "tool_use_id": block.id,
+                                   "content": json.dumps(r, ensure_ascii=False)})
+            messages.append({"role": "user", "content": results})
+            continue
+        break
+    return "Agente nao retornou resposta."
+
+AJUDA = (
+    "**Heal Agent - Comandos**\n\n"
+    "`!onboarding [pergunta]` - Agente de onboarding\n"
+    "`!orchestrador [pergunta]` - Orquestrador e briefing\n"
+    "`!ajuda` - Esta mensagem\n\n"
+    "Ex: `!onboarding quais clientes em onboarding?` | `!orchestrador gere o briefing de hoje`"
+)
 
 def split_message(text, limit=1900):
-    """Divide mensagem em chunks respeitando o limite do Discord."""
-    if len(text) <= limit:
-        return [text]
+    if len(text) <= limit: return [text]
     chunks = []
     while text:
-        if len(text) <= limit:
-            chunks.append(text)
-            break
-        split_at = text.rfind("\n", 0, limit)
-        if split_at == -1:
-            split_at = limit
-        chunks.append(text[:split_at])
-        text = text[split_at:].lstrip("\n")
+        if len(text) <= limit: chunks.append(text); break
+        idx = text.rfind("\n", 0, limit)
+        if idx == -1: idx = limit
+        chunks.append(text[:idx])
+        text = text[idx:].lstrip("\n")
     return chunks
-
 
 intents = discord.Intents.default()
 intents.message_content = True
-client = discord.Client(intents=intents)
+dc = discord.Client(intents=intents)
 
-
-@client.event
+@dc.event
 async def on_ready():
-    print("Heal Agent online como {}".format(client.user))
-    guild = client.get_guild(DISCORD_SERVER_ID)
+    print("Heal Agent online como {}".format(dc.user))
+    guild = dc.get_guild(DISCORD_SERVER_ID)
     if guild:
         print("   Servidor: {}".format(guild.name))
-        channel = discord.utils.get(guild.channels, name=FOUNDERS_CHANNEL_NAME)
-        if channel:
-            print("   Monitorando: #{}".format(channel.name))
-        else:
-            print("   Canal #{} nao encontrado".format(FOUNDERS_CHANNEL_NAME))
+        ch = discord.utils.get(guild.channels, name=FOUNDERS_CHANNEL_NAME)
+        print(("   Monitorando: #" + ch.name) if ch else "   Canal founders nao encontrado")
     else:
         print("   Servidor {} nao encontrado".format(DISCORD_SERVER_ID))
 
-
-@client.event
+@dc.event
 async def on_message(message):
-    if message.author == client.user:
-        return
-    if message.channel.name != FOUNDERS_CHANNEL_NAME:
-        return
-
+    if message.author == dc.user: return
+    if message.channel.name != FOUNDERS_CHANNEL_NAME: return
     content = message.content.strip()
-
     if content.lower() == "!ajuda":
         await message.channel.send(AJUDA)
         return
-
-    agent_key = None
-    prompt = None
+    agent_key = prompt = None
     for key in AGENTS:
         prefix = "!{} ".format(key)
         if content.lower().startswith(prefix):
             agent_key = key
             prompt = content[len(prefix):].strip()
             break
-
-    if not agent_key or not prompt:
-        return
-
+    if not agent_key or not prompt: return
     agent = AGENTS[agent_key]
     preview = prompt[:80] + ("..." if len(prompt) > 80 else "")
-    status_msg = await message.channel.send(
-        "{} **{}** processando: _{}_\n⏳ Aguarde...".format(agent["emoji"], agent_key.capitalize(), preview)
-    )
-
+    sm = await message.channel.send("{} **{}** processando: _{}_\n⏳ Aguarde...".format(
+        agent["emoji"], agent_key.capitalize(), preview))
     loop = asyncio.get_event_loop()
-    response = await loop.run_in_executor(None, run_agent, agent_key, prompt)
-
-    await status_msg.delete()
-
-    header = "{} **Resposta do agente `{}`:**\n".format(agent["emoji"], agent_key)
+    try:
+        response = await loop.run_in_executor(None, run_agent, message.channel.id, agent_key, prompt)
+    except Exception as e:
+        response = "Erro: {}".format(e)
+    await sm.delete()
+    header = "{} **Resposta `{}`:**\n".format(agent["emoji"], agent_key)
     chunks = split_message(response)
     for i, chunk in enumerate(chunks):
-        prefix = header if i == 0 else ""
-        suffix = "\n_({}/{})_".format(i + 1, len(chunks)) if len(chunks) > 1 else ""
-        await message.channel.send("{}{}{}".format(prefix, chunk, suffix))
-
+        sfx = "\n_({}/{})_".format(i + 1, len(chunks)) if len(chunks) > 1 else ""
+        await message.channel.send("{}{}{}".format(header if i == 0 else "", chunk, sfx))
 
 def main():
-    if not DISCORD_BOT_TOKEN:
-        print("DISCORD_BOT_TOKEN nao configurado no .env")
-        sys.exit(1)
-    if not DISCORD_SERVER_ID:
-        print("DISCORD_SERVER_ID nao configurado no .env")
-        sys.exit(1)
-    print("Iniciando Heal Agent Bot...")
-    client.run(DISCORD_BOT_TOKEN)
-
+    if not ANTHROPIC_API_KEY: print("ANTHROPIC_API_KEY nao configurado"); sys.exit(1)
+    if not DISCORD_BOT_TOKEN: print("DISCORD_BOT_TOKEN nao configurado"); sys.exit(1)
+    if not DISCORD_SERVER_ID: print("DISCORD_SERVER_ID nao configurado"); sys.exit(1)
+    print("Iniciando Heal Agent Bot (Anthropic SDK)...")
+    dc.run(DISCORD_BOT_TOKEN)
 
 if __name__ == "__main__":
     main()
