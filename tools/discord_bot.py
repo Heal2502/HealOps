@@ -160,7 +160,7 @@ async def _run_poll_onboarding(channel) -> str:
         r = subprocess.run(
             [sys.executable, str(script)],
             capture_output=True, text=True, encoding="utf-8",
-            errors="replace", timeout=300, cwd=str(ROOT_DIR),
+            errors="replace", timeout=600, cwd=str(ROOT_DIR),
         )
         return r.stdout.strip() + ("\n" + r.stderr.strip() if r.stderr.strip() else ""), r.returncode
     return await loop.run_in_executor(None, _run)

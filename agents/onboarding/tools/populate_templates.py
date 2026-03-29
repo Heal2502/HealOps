@@ -378,7 +378,10 @@ def cmd_populate(slug: str):
             template_content = f.read()
 
         print(f"      [{i}/7] {template_name}...")
-        filled_content = populate_single_template(client, template_name, template_content, materials_summary, product_summary, images)
+        # Imagens só no primeiro template — product_summary já as analisou,
+        # os demais usam apenas o product_summary como contexto visual.
+        imgs_for_template = images if i == 1 else []
+        filled_content = populate_single_template(client, template_name, template_content, materials_summary, product_summary, imgs_for_template)
 
         out_path = os.path.join(filled_dir, template_name)
         with open(out_path, "w", encoding="utf-8") as f:
