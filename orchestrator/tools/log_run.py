@@ -36,7 +36,7 @@ def _get_supabase():
         from dotenv import load_dotenv
         load_dotenv(os.path.join(ROOT_DIR, ".env"))
         url = os.getenv("SUPABASE_URL")
-        key = os.getenv("SUPABASE_SERVICE_ROLE_KEY")
+        key = os.getenv("AGENT_API_KEY") or os.getenv("SUPABASE_ANON_KEY")
         if not url or not key or "PREENCHER" in key:
             return None
         from supabase import create_client

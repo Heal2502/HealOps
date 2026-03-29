@@ -256,8 +256,18 @@ def main():
                 except Exception: pass
                 failed.append({"id": item["id"], "title": title, "error": str(e)})
 
+    status = "error" if failed and not done else "warning" if failed else "success"
+    summary = f"Embeddings {args.client_id}: {len(done)} OK, {len(failed)} falhas"
     print(f"Concluido: {len(done)} OK, {len(failed)} falhas")
     print(json.dumps({"done": done, "failed": failed, "dry_run": args.dry_run}, ensure_ascii=True, indent=2))
+
+    if not args.dry_run:
+        import subprocess as _sp
+        _sp.run(
+            [sys.executable, str(ROOT_DIR / "orchestrator" / "tools" / "log_run.py"),
+             "log", "--agent", "onboarding", "--status", status, "--summary", summary],
+            cwd=str(ROOT_DIR), capture_output=True,
+        )
 
 
 if __name__ == "__main__":

@@ -510,10 +510,25 @@ def cmd_setup(slug: str, dry_run: bool):
     print(json.dumps(summary, ensure_ascii=True, indent=2))
 
 
+def _log_run(status: str, summary: str):
+    import subprocess as _sp
+    _sp.run(
+        [sys.executable, os.path.join(ROOT_DIR, "orchestrator", "tools", "log_run.py"),
+         "log", "--agent", "onboarding", "--status", status, "--summary", summary],
+        cwd=ROOT_DIR, capture_output=True,
+    )
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Setup Hepia client no Supabase")
     parser.add_argument("--slug", required=True, help="Slug do cliente")
     parser.add_argument("--dry-run", action="store_true", help="Apenas valida, sem inserir no Supabase")
     args = parser.parse_args()
-    import argparse as _a
-    cmd_setup(args.slug, args.dry_run)
+    try:
+        cmd_setup(args.slug, args.dry_run)
+        if not args.dry_run:
+            _log_run("success", f"setup_hepia_client concluído: {args.slug}")
+    except SystemExit as e:
+        if e.code != 0:
+            _log_run("error", f"setup_hepia_client falhou: {args.slug}")
+        raise
