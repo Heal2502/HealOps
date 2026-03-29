@@ -15,7 +15,14 @@ Output:
     - .tmp/onboarding_{slug}/filled/content_library.csv (relação de anexos)
 """
 
+import sys
+if hasattr(sys.stdout, 'reconfigure'):
+    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+    sys.stderr.reconfigure(encoding='utf-8', errors='replace')
+
+
 import argparse
+import base64
 import json
 import os
 import subprocess
@@ -50,6 +57,10 @@ def get_dirs(slug: str) -> tuple[str, str, str]:
     )
 
 
+IMAGE_EXTS = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".jfif": "image/jpeg"}
+MAX_DIMENSION = 1568  # Claude suporta até ~1568px no lado maior
+
+
 def extract_text_from_file(path: str) -> str | None:
     """Extrai texto de PDF ou DOCX. Retorna None se não conseguir."""
     ext = os.path.splitext(path)[1].lower()
@@ -58,15 +69,21 @@ def extract_text_from_file(path: str) -> str | None:
             try:
                 import pdfplumber
                 with pdfplumber.open(path) as pdf:
-                    return "\n".join(page.extract_text() or "" for page in pdf.pages)
+                    text = "\n".join(page.extract_text() or "" for page in pdf.pages)
+                    if text.strip():
+                        return text
             except ImportError:
-                try:
-                    import PyPDF2
-                    with open(path, "rb") as f:
-                        reader = PyPDF2.PdfReader(f)
-                        return "\n".join(page.extract_text() or "" for page in reader.pages)
-                except ImportError:
-                    return f"[PDF: {os.path.basename(path)} — instalar pdfplumber para extrair texto]"
+                pass
+            try:
+                import PyPDF2
+                with open(path, "rb") as f:
+                    reader = PyPDF2.PdfReader(f)
+                    text = "\n".join(page.extract_text() or "" for page in reader.pages)
+                    if text.strip():
+                        return text
+            except ImportError:
+                pass
+            return None  # Sem texto extraído — será enviado como imagem via PyMuPDF
         elif ext in (".docx", ".doc"):
             from docx import Document
             doc = Document(path)
@@ -83,27 +100,99 @@ def extract_text_from_file(path: str) -> str | None:
     return None
 
 
-def collect_received_materials(received_dir: str) -> dict[str, str]:
-    """
-    Coleta todos os arquivos textuais da pasta received/.
-    Retorna dict: nome_arquivo → conteúdo extraído (ou descrição do arquivo).
-    """
-    materials = {}
-    if not os.path.exists(received_dir):
-        return materials
+def pdf_to_images_base64(path: str, max_pages: int = 8) -> list[dict]:
+    """Renderiza páginas do PDF como imagens PNG base64 via PyMuPDF."""
+    try:
+        import fitz
+        doc = fitz.open(path)
+        images = []
+        for i in range(min(len(doc), max_pages)):
+            pix = doc[i].get_pixmap(matrix=fitz.Matrix(1.5, 1.5))
+            data = base64.b64encode(pix.tobytes("png")).decode()
+            if len(data) <= MAX_IMAGE_SIZE_BYTES * 1.37:  # base64 overhead ~37%
+                images.append({
+                    "filename": f"{os.path.basename(path)}_p{i+1}",
+                    "media_type": "image/png",
+                    "data": data,
+                })
+        return images
+    except Exception:
+        return []
 
-    for fname in os.listdir(received_dir):
+
+def collect_received_materials(received_dir: str) -> tuple[dict[str, str], list[dict]]:
+    """
+    Coleta materiais da pasta received/.
+    Retorna:
+      - texts: dict nome_arquivo → texto extraído
+      - images: list de dicts {filename, media_type, data} para Claude vision
+    """
+    texts = {}
+    images = []
+
+    if not os.path.exists(received_dir):
+        return texts, images
+
+    for fname in sorted(os.listdir(received_dir)):
         fpath = os.path.join(received_dir, fname)
         ext = os.path.splitext(fname)[1].lower()
-        if ext in (".pdf", ".docx", ".doc", ".txt", ".md", ".csv"):
+
+        if ext in IMAGE_EXTS:
+            # Imagem → redimensionar com Pillow e enviar como base64 para Claude vision
+            try:
+                from PIL import Image
+                import io
+                img = Image.open(fpath)
+                # Redimensionar mantendo proporção
+                w, h = img.size
+                if max(w, h) > MAX_DIMENSION:
+                    ratio = MAX_DIMENSION / max(w, h)
+                    img = img.resize((int(w * ratio), int(h * ratio)), Image.LANCZOS)
+                # Converter para RGB se necessário (RGBA, P, etc.)
+                if img.mode not in ("RGB", "L"):
+                    img = img.convert("RGB")
+                buf = io.BytesIO()
+                img.save(buf, format="JPEG", quality=85)
+                data = base64.b64encode(buf.getvalue()).decode()
+                images.append({"filename": fname, "media_type": "image/jpeg", "data": data})
+                texts[fname] = f"[Imagem enviada ao Claude vision: {fname}]"
+            except Exception as e:
+                texts[fname] = f"[Erro ao processar imagem {fname}: {e}]"
+
+        elif ext == ".pdf":
+            text = extract_text_from_file(fpath)
+            if text and text.strip():
+                texts[fname] = text[:32000]  # PDFs podem ter muito conteúdo (bulas, estudos)
+            else:
+                # PDF sem texto → renderizar como imagens para Claude vision
+                pdf_imgs = pdf_to_images_base64(fpath)
+                if pdf_imgs:
+                    images.extend(pdf_imgs)
+                    texts[fname] = f"[PDF enviado como imagens ao Claude: {fname} — {len(pdf_imgs)} página(s)]"
+                else:
+                    texts[fname] = f"[PDF sem texto extraível e PyMuPDF não disponível: {fname}]"
+
+        elif ext in (".docx", ".doc", ".txt", ".md", ".csv"):
             text = extract_text_from_file(fpath)
             if text:
-                materials[fname] = text[:8000]  # Limitar por arquivo
-        else:
-            # Arquivo de mídia (imagem, vídeo, áudio) — apenas registrar presença
-            materials[fname] = f"[Arquivo de mídia: {fname} — {ext}]"
+                texts[fname] = text[:32000]
 
-    return materials
+        elif ext in (".mp4", ".mp3", ".wav"):
+            texts[fname] = f"[Arquivo de áudio/vídeo: {fname} — conteúdo não extraível automaticamente]"
+
+    return texts, images
+
+
+def build_multimodal_content(prompt_text: str, images: list[dict]) -> list:
+    """Monta content blocks multimodal para a API do Claude (imagens + texto)."""
+    content = []
+    for img in images:
+        content.append({
+            "type": "image",
+            "source": {"type": "base64", "media_type": img["media_type"], "data": img["data"]},
+        })
+    content.append({"type": "text", "text": prompt_text})
+    return content
 
 
 def build_prompt(template_name: str, template_content: str, materials_summary: str, product_info: str) -> str:
@@ -145,14 +234,15 @@ Preencha o template acima substituindo todos os campos em branco, [PLACEHOLDERS]
 Template preenchido:"""
 
 
-def populate_single_template(client, template_name: str, template_content: str, materials_summary: str, product_info: str) -> str:
-    """Chama Claude para preencher um template."""
+def populate_single_template(client, template_name: str, template_content: str, materials_summary: str, product_info: str, images: list[dict]) -> str:
+    """Chama Claude para preencher um template, com visão para imagens."""
     prompt = build_prompt(template_name, template_content, materials_summary, product_info)
+    content = build_multimodal_content(prompt, images)
 
     message = client.messages.create(
         model="claude-sonnet-4-6",
         max_tokens=4096,
-        messages=[{"role": "user", "content": prompt}]
+        messages=[{"role": "user", "content": content}]
     )
     return message.content[0].text
 
@@ -190,33 +280,39 @@ CSV:"""
     return message.content[0].text.strip()
 
 
-def extract_product_summary(client, materials: dict[str, str]) -> str:
-    """Extrai um resumo do produto a partir dos materiais textuais."""
-    textual = {k: v for k, v in materials.items() if not v.startswith("[Arquivo de mídia")}
-    if not textual:
-        return ""
+def extract_product_summary(client, texts: dict[str, str], images: list[dict]) -> str:
+    """Extrai resumo do produto a partir de textos e imagens dos materiais."""
+    textual = {k: v for k, v in texts.items() if not v.startswith("[") or "extraído" in v}
+    combined = "\n\n---\n\n".join(
+        f"## {fname}\n{content[:3000]}" for fname, content in list(textual.items())[:5]
+    ) if textual else "(Sem conteúdo textual extraído — analisar imagens abaixo)"
 
-    combined = "\n\n---\n\n".join(f"## {fname}\n{content[:3000]}" for fname, content in list(textual.items())[:5])
+    prompt = f"""Você está analisando os materiais de um laboratório farmacêutico para onboarding na plataforma Hepia.
 
-    prompt = f"""Extraia as informações essenciais do produto farmacêutico a partir dos documentos abaixo.
+Abaixo estão os documentos textuais e as imagens dos materiais enviados pelo cliente.
 
+## Conteúdo textual extraído:
 {combined}
+
+## Sua tarefa:
+Analise TODO o conteúdo (textos acima + imagens enviadas) e extraia as informações essenciais do produto farmacêutico.
 
 Retorne um resumo estruturado com:
 - Nome comercial e princípio ativo
-- Indicações terapêuticas (ANVISA)
-- Posologia
+- Indicações terapêuticas (aprovadas ANVISA)
+- Posologia e modo de uso
 - Contraindicações principais
 - Efeitos adversos relevantes
 - Mecanismo de ação
-- Diferenciais competitivos
-- Dados de eficácia (com fonte se disponível)
-- Preço e comparativo (se disponível)"""
+- Diferenciais competitivos (com dados de eficácia e fontes se disponíveis)
+- Preço e comparativo com concorrentes (se visível nas imagens)
+- Qualquer outro dado clínico relevante presente nos materiais"""
 
+    content = build_multimodal_content(prompt, images)
     message = client.messages.create(
         model="claude-sonnet-4-6",
         max_tokens=2000,
-        messages=[{"role": "user", "content": prompt}]
+        messages=[{"role": "user", "content": content}]
     )
     return message.content[0].text
 
@@ -259,15 +355,14 @@ def cmd_populate(slug: str):
     os.makedirs(filled_dir, exist_ok=True)
 
     print(f"[1/5] Coletando materiais de {received_dir}...")
-    materials = collect_received_materials(received_dir)
-    print(f"      {len(materials)} arquivos encontrados")
+    texts, images = collect_received_materials(received_dir)
+    print(f"      {len(texts)} arquivos de texto, {len(images)} imagens para Claude vision")
 
     print("[2/5] Extraindo resumo do produto...")
-    product_summary = extract_product_summary(client, materials)
+    product_summary = extract_product_summary(client, texts, images)
 
     materials_summary = "\n".join(
-        f"**{fname}** ({('texto extraído' if not v.startswith('[Arquivo') else 'arquivo de mídia')}):\n{v[:600]}"
-        for fname, v in materials.items()
+        f"**{fname}**:\n{v[:600]}" for fname, v in texts.items()
     )
 
     results = []
@@ -283,7 +378,7 @@ def cmd_populate(slug: str):
             template_content = f.read()
 
         print(f"      [{i}/7] {template_name}...")
-        filled_content = populate_single_template(client, template_name, template_content, materials_summary, product_summary)
+        filled_content = populate_single_template(client, template_name, template_content, materials_summary, product_summary, images)
 
         out_path = os.path.join(filled_dir, template_name)
         with open(out_path, "w", encoding="utf-8") as f:
@@ -292,7 +387,7 @@ def cmd_populate(slug: str):
         results.append({"template": template_name, "status": "ok", "path": out_path})
 
     print("[4/5] Gerando content_library.csv...")
-    csv_content = generate_content_library_csv(client, materials, product_summary)
+    csv_content = generate_content_library_csv(client, texts, product_summary)
     csv_path = os.path.join(filled_dir, "content_library.csv")
     with open(csv_path, "w", encoding="utf-8") as f:
         f.write(csv_content)

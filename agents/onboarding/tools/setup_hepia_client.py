@@ -36,16 +36,59 @@ sys.stdout.reconfigure(encoding="utf-8")
 sys.stderr.reconfigure(encoding="utf-8")
 
 
+class SupabaseREST:
+    """Cliente REST simples para Supabase — sem dependência da supabase-py."""
+    def __init__(self, url: str, key: str):
+        import requests as _req
+        self._req = _req
+        self.base = url.rstrip("/") + "/rest/v1"
+        self.headers = {
+            "apikey": key,
+            "Authorization": f"Bearer {key}",
+            "Content-Type": "application/json",
+            "Prefer": "return=representation",
+        }
+
+    def table(self, name: str):
+        return _TableRef(self, name)
+
+
+class _TableRef:
+    def __init__(self, sb: SupabaseREST, name: str):
+        self._sb = sb
+        self._name = name
+        self._filters: list[str] = []
+        self._select_cols = "*"
+
+    def select(self, cols: str):
+        self._select_cols = cols
+        return self
+
+    def eq(self, col: str, val: str):
+        self._filters.append(f"{col}=eq.{val}")
+        return self
+
+    def execute(self):
+        params = "&".join(self._filters) + (f"&select={self._select_cols}" if self._select_cols != "*" else "")
+        r = self._sb._req.get(f"{self._sb.base}/{self._name}?{params}", headers=self._sb.headers)
+        r.raise_for_status()
+        return type("R", (), {"data": r.json()})()
+
+    def insert(self, payload):
+        import json as _j
+        rows = payload if isinstance(payload, list) else [payload]
+        r = self._sb._req.post(f"{self._sb.base}/{self._name}", headers=self._sb.headers, data=_j.dumps(rows))
+        r.raise_for_status()
+        data = r.json()
+        return type("R", (), {"data": data if isinstance(data, list) else [data]})()
+
+
 def _get_supabase():
     url = os.getenv("SUPABASE_URL")
-    key = os.getenv("SUPABASE_SERVICE_ROLE_KEY")
+    key = os.getenv("SUPABASE_ANON_KEY") or os.getenv("AGENT_API_KEY")
     if not url or not key or "PREENCHER" in key:
         return None
-    try:
-        from supabase import create_client
-        return create_client(url, key)
-    except Exception:
-        return None
+    return SupabaseREST(url, key)
 
 
 def _load_client_name(slug: str) -> str:
@@ -165,6 +208,82 @@ def generate_embedding(client, text: str) -> list[float]:
         "Recomendado: Voyage AI (voyage-3-lite) ou OpenAI text-embedding-3-small. "
         "Adicionar EMBEDDING_API_KEY no .env e implementar aqui."
     )
+
+
+EDGE_FUNCTION_NAME = "setup-hepia-client"
+SUPABASE_PROJECT_REF = "bkurrkovgfxrozfhtpfy"
+
+
+def _ensure_edge_function_deployed(supabase_url: str, agent_key: str):
+    """Verifica se a Edge Function existe; faz deploy automático se SUPABASE_ACCESS_TOKEN estiver no .env."""
+    import requests as _req
+
+    probe_url = f"{supabase_url}/functions/v1/{EDGE_FUNCTION_NAME}"
+    try:
+        r = _req.options(probe_url, headers={"Authorization": f"Bearer {agent_key}"}, timeout=10)
+        if r.status_code in (200, 204):
+            return  # já deployada
+    except Exception:
+        pass
+
+    # Tentar deploy automático
+    access_token = os.getenv("SUPABASE_ACCESS_TOKEN", "").strip()
+    if not access_token:
+        print(
+            "\n[DEPLOY NECESSÁRIO]\n"
+            "A Edge Function 'setup-hepia-client' ainda não foi deployada.\n"
+            "Faça o deploy de uma das formas abaixo:\n\n"
+            "  Opção 1 — CLI (adicionar token em .env primeiro):\n"
+            "    1. Acesse https://supabase.com/dashboard/account/tokens\n"
+            "    2. Crie um Personal Access Token e cole em .env: SUPABASE_ACCESS_TOKEN=seu_token\n"
+            "    3. Rode este script novamente — o deploy será automático.\n\n"
+            "  Opção 2 — Dashboard:\n"
+            "    1. Acesse https://supabase.com/dashboard/project/bkurrkovgfxrozfhtpfy/functions\n"
+            "    2. Clique 'New Function' → nome: setup-hepia-client\n"
+            "    3. Cole o conteúdo de supabase/functions/setup-hepia-client/index.ts\n"
+        )
+        sys.exit(1)
+
+    # Deploy via Supabase Management API
+    func_path = os.path.join(ROOT_DIR, "supabase", "functions", EDGE_FUNCTION_NAME, "index.ts")
+    if not os.path.exists(func_path):
+        print(f"Arquivo não encontrado: {func_path}")
+        sys.exit(1)
+
+    with open(func_path, encoding="utf-8") as f:
+        source = f.read()
+
+    mgmt_url = f"https://api.supabase.com/v1/projects/{SUPABASE_PROJECT_REF}/functions"
+    headers = {
+        "Authorization": f"Bearer {access_token}",
+        "Content-Type": "application/json",
+    }
+
+    # Verificar se função já existe na Management API
+    check = _req.get(f"{mgmt_url}/{EDGE_FUNCTION_NAME}", headers=headers, timeout=15)
+    if check.status_code == 200:
+        # Atualizar função existente
+        method = "PATCH"
+        url = f"{mgmt_url}/{EDGE_FUNCTION_NAME}"
+    else:
+        # Criar nova função
+        method = "POST"
+        url = mgmt_url
+
+    body = {
+        "name": EDGE_FUNCTION_NAME,
+        "slug": EDGE_FUNCTION_NAME,
+        "body": source,
+        "verify_jwt": False,  # autenticação manual via AGENT_API_KEY
+    }
+
+    deploy_resp = _req.request(method, url, json=body, headers=headers, timeout=30)
+    if deploy_resp.status_code in (200, 201):
+        print(f"[DEPLOY] Edge Function '{EDGE_FUNCTION_NAME}' deployada com sucesso.")
+    else:
+        print(f"[DEPLOY FALHOU] {deploy_resp.status_code}: {deploy_resp.text[:300]}")
+        print("Tente manualmente: supabase functions deploy setup-hepia-client")
+        # Não interrompe — talvez já esteja deployada mesmo que a probe tenha falhado
 
 
 def cmd_setup(slug: str, dry_run: bool):
@@ -299,57 +418,34 @@ def cmd_setup(slug: str, dry_run: bool):
         print(json.dumps(summary, ensure_ascii=True, indent=2))
         return
 
-    # --- EXECUCAO REAL ---
-    sb = _get_supabase()
-    if not sb:
-        print(json.dumps({"ok": False, "error": "SUPABASE_URL ou SUPABASE_SERVICE_ROLE_KEY nao configurados"}, ensure_ascii=False))
+    # --- EXECUCAO REAL — via Edge Function setup-hepia-client ---
+    import requests as _req
+
+    supabase_url = os.getenv("SUPABASE_URL", "").rstrip("/")
+    # RPC via PostgREST exige JWT válido — usar SUPABASE_ANON_KEY
+    agent_key = os.getenv("SUPABASE_ANON_KEY") or os.getenv("AGENT_API_KEY")
+    if not supabase_url or not agent_key:
+        print(json.dumps({"ok": False, "error": "SUPABASE_URL ou AGENT_API_KEY nao configurados"}, ensure_ascii=False))
         sys.exit(1)
 
     nome_cliente = _load_client_name(slug)
-    print("EXECUTANDO no Supabase...")
 
-    client_res = sb.table("clients").insert({"name": nome_cliente}).execute()
-    client_id = client_res.data[0]["id"]
-    print(f"[1] Cliente criado: {nome_cliente} ({client_id})")
-
-    kb_rows = []
+    # 1. Montar lista de materiais a partir dos arquivos recebidos
+    materials = []
     if os.path.exists(received_dir):
         for fname in os.listdir(received_dir):
-            name_no_ext = os.path.splitext(fname)[0]
             doc_type = detect_document_type(fname)
-            lib_entry = next((e for e in content_library if e.get("file_name", "").lower() == name_no_ext.lower()), {})
-            kb_rows.append({
-                "client_id": client_id,
-                "title": name_no_ext,
+            materials.append({
+                "title": fname,  # com extensão — canonical, evita duplicatas
                 "type": doc_type,
-                "file_url": f"uploads/{client_id}/{fname}",
-                "embedding_status": "pending",
-                "has_embedding": False,
+                "file_url": f"materials/{slug}/{fname}",
             })
-    if kb_rows:
-        sb.table("knowledge_base_items").insert(kb_rows).execute()
-        print(f"[2] {len(kb_rows)} materiais inseridos em knowledge_base_items")
-        print("[2b] Gerando embeddings com tools/generate_embeddings.py...")
-        import subprocess as _sp
-        _sp.run([sys.executable,
-                 os.path.join(ROOT_DIR, "tools", "generate_embeddings.py"),
-                 "--client-id", client_id, "--slug", slug],
-                cwd=ROOT_DIR)
+    print(f"[1] {len(materials)} materiais preparados para knowledge_base_items")
 
-    campaign_res = sb.table("campaigns").insert({
-        "client_id": client_id,
-        "name": f"Campanha {nome_cliente}",
-        "description": product_summary[:500] if product_summary else "",
-        "status": "draft",
-    }).execute()
-    campaign_id = campaign_res.data[0]["id"]
-    print(f"[3] Campanha criada: {campaign_id}")
-
+    # 2. Montar lista de médicos (opcional)
     def _map_doctor(d):
         consent = d.get("consent_status", "pending")
         return {
-            "client_id": client_id,
-            "campaign_id": campaign_id,
             "name": d.get("nome", ""),
             "crm": d.get("crm", ""),
             "specialty": d.get("especialidade", ""),
@@ -357,13 +453,67 @@ def cmd_setup(slug: str, dry_run: bool):
             "status": "active" if consent == "opted_in" else "inactive" if consent == "opted_out" else "pending",
             "opted_out": consent == "opted_out",
         }
-
     doctor_rows = [_map_doctor(d) for d in doctors]
-    if doctor_rows:
-        sb.table("doctors").insert(doctor_rows).execute()
-        print(f"[4] {len(doctor_rows)} medicos inseridos")
+
+    # 3. Chamar SQL RPC setup_hepia_client (SECURITY DEFINER — bypassa RLS via anon key)
+    rpc_url = f"{supabase_url}/rest/v1/rpc/setup_hepia_client"
+    payload = {
+        "p_slug": slug,
+        "p_campaign_name": f"Campanha {nome_cliente}",
+        "p_product_summary": product_summary[:500] if product_summary else "",
+        "p_materials": materials,
+        "p_doctors": doctor_rows,
+    }
+
+    print(f"Chamando RPC: {rpc_url}")
+    resp = _req.post(
+        rpc_url,
+        json=payload,
+        headers={
+            "apikey": agent_key,
+            "Authorization": f"Bearer {agent_key}",
+            "Content-Type": "application/json",
+        },
+        timeout=30,
+    )
+
+    try:
+        result = resp.json()
+    except Exception:
+        print(json.dumps({"ok": False, "error": f"HTTP {resp.status_code}: {resp.text[:300]}"}, ensure_ascii=False))
+        sys.exit(1)
+
+    if resp.status_code != 200 or not result.get("ok"):
+        if resp.status_code == 404 or "Could not find the function" in str(result):
+            print(
+                "\n[MIGRATION NECESSÁRIA]\n"
+                "A função SQL 'setup_hepia_client' não existe ainda.\n"
+                "Rode o SQL abaixo no editor SQL do Lovable/Supabase:\n\n"
+                "  schemas/006_setup_hepia_client_rpc.sql\n\n"
+                "Depois rode este script novamente."
+            )
+        else:
+            print(json.dumps({"ok": False, "error": result, "status": resp.status_code}, ensure_ascii=False, indent=2))
+        sys.exit(1)
+
+    client_id = result.get("client_id")
+    campaign_id = result.get("campaign_id")
+    print(f"[2] Cliente: {nome_cliente} ({client_id})")
+    print(f"[3] Campanha: {campaign_id} (draft)")
+    print(f"[4] knowledge_base_items inseridos: {result.get('kb_items_count', 0)}")
+    if result.get("doctors_count"):
+        print(f"[5] Medicos inseridos: {result['doctors_count']}")
 
     summary["status"] = "success"
     summary["client_id"] = client_id
     summary["campaign_id"] = campaign_id
     print(json.dumps(summary, ensure_ascii=True, indent=2))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Setup Hepia client no Supabase")
+    parser.add_argument("--slug", required=True, help="Slug do cliente")
+    parser.add_argument("--dry-run", action="store_true", help="Apenas valida, sem inserir no Supabase")
+    args = parser.parse_args()
+    import argparse as _a
+    cmd_setup(args.slug, args.dry_run)

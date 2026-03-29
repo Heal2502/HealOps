@@ -19,6 +19,12 @@ Variáveis de ambiente necessárias (.env):
     ANTHROPIC_API_KEY
 """
 
+import sys
+if hasattr(sys.stdout, 'reconfigure'):
+    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+    sys.stderr.reconfigure(encoding='utf-8', errors='replace')
+
+
 import argparse
 import json
 import os
@@ -253,10 +259,15 @@ def process_command(command: dict) -> dict:
     if not validation.get("ok"):
         missing = validation.get("missing", [])
         csv_errors = validation.get("csv_errors", [])
-        all_errors = missing + csv_errors
-        raise RuntimeError(
-            f"Materiais incompletos ou com erros:\n" + "\n".join(f"  - {e}" for e in all_errors[:10])
-        )
+        # medicos.csv é opcional neste estágio — pode chegar depois
+        non_csv_missing = [m for m in missing if "medicos" not in m]
+        if non_csv_missing or csv_errors:
+            all_errors = non_csv_missing + csv_errors
+            raise RuntimeError(
+                f"Materiais incompletos ou com erros:\n" + "\n".join(f"  - {e}" for e in all_errors[:10])
+            )
+        if missing:
+            print(f"  AVISO: {missing} ausente(s) — será adicionado depois")
 
     print(f"  OK Todos os materiais presentes")
 
