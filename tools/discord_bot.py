@@ -16,7 +16,7 @@ ANTHROPIC_API_KEY   = os.environ.get("ANTHROPIC_API_KEY", "")
 DISCORD_BOT_TOKEN   = os.environ.get("DISCORD_BOT_TOKEN", "")
 DISCORD_SERVER_ID   = int(os.environ.get("DISCORD_SERVER_ID", "0") or "0")
 SUPABASE_URL        = os.environ.get("SUPABASE_URL", "")
-SUPABASE_KEY        = os.environ.get("AGENT_API_KEY") or os.environ.get("SUPABASE_ANON_KEY", "")
+SUPABASE_KEY        = os.environ.get("SUPABASE_ANON_KEY", "")  # PostgREST exige JWT (anon key)
 ONBOARDING_POLL_INTERVAL = int(os.environ.get("ONBOARDING_POLL_INTERVAL", "60"))  # segundos
 
 FOUNDERS_CHANNEL_NAME = "founders"
