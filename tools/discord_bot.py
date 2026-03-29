@@ -134,14 +134,15 @@ _onboarding_running = False  # lock contra execuções concorrentes
 
 
 def _fetch_pending_onboarding() -> list[dict]:
-    """Consulta Supabase sem consumir o comando (read-only)."""
+    """Consulta Supabase via RPC SECURITY DEFINER (sem RLS bloqueando anon key)."""
     if not SUPABASE_URL or not SUPABASE_KEY:
         return []
     try:
-        r = requests.get(
-            f"{SUPABASE_URL}/rest/v1/agent_commands"
-            "?command_type=eq.run_onboarding&status=eq.pending&select=id,client_id,payload,created_at",
-            headers={"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}"},
+        r = requests.post(
+            f"{SUPABASE_URL}/rest/v1/rpc/get_pending_onboarding_commands",
+            headers={"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}",
+                     "Content-Type": "application/json"},
+            json={},
             timeout=10,
         )
         r.raise_for_status()
